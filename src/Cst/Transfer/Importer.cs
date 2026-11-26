@@ -185,6 +185,8 @@ public sealed class Importer(CreatioClient client)
         // 3. Package dependencies each target package needs; they must already be in its hierarchy.
         var itemByUId = manifest.Items.GroupBy(i => i.UId).ToDictionary(g => g.Key, g => g.First());
         foreach (var t in targets.Values)
+        {
+            var hierarchy = Closure(t.Name);
             foreach (var item in t.Items)
             {
                 var soft = item.Kind == ItemKind.Schema && item.Manager == "ProcessSchemaManager";
@@ -194,12 +196,18 @@ public sealed class Importer(CreatioClient client)
                 foreach (var ext in item.External)
                 {
                     if (!onTarget.TryGetValue(ext, out var els)) continue;
+                    // One UId may live in several packages: the base schema plus replacements, or copies saved with
+                    // ExtendParent = false (e.g. a template copied into a theme package by a schema import). The
+                    // reference is satisfied when any of them is in the target package's hierarchy; only otherwise
+                    // the base (non-replacing) one decides which package is missing.
+                    if (els.Any(e => pkgById.TryGetValue(e.PackageId, out var ep) && hierarchy.Contains(ep.Name))) continue;
                     var el = els.OrderBy(e => e.ExtendParent).First();
                     var pkgName = pkgById[el.PackageId].Name;
                     if (!pkgName.Equals(t.Name, StringComparison.OrdinalIgnoreCase))
                         t.Require(pkgName, $"{ItemLabel(item)} → {el.Name} ({ElementKindLabel(el.Kind, el.ManagerName)})", soft);
                 }
             }
+        }
         HashSet<string> Closure(string name, HashSet<string>? seen = null)
         {
             seen ??= new HashSet<string>(StringComparer.OrdinalIgnoreCase);
