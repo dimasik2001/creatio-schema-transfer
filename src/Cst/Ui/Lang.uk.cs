@@ -234,6 +234,10 @@ public static partial class L
         ["Checking the target (dry run)..."] = "Перевірка цільового стенда (пробний запуск)...",
         ["Nothing was installed."] = "Нічого не встановлено.",
         ["Missing on {0} ({1}); nothing can be installed:"] = "Бракує на {0} ({1}); нічого не можна встановити:",
+        ["Pages reference templates that live only in a package above their target package:"] = "Сторінки посилаються на шаблони, які є лише в пакеті вище за їхній цільовий пакет:",
+        ["A dependency cannot be added (it would be a cycle). Creatio loads all pages at run time, so they work if the target stand is built this way (for example, a theme package ships Freedom templates); the page designer of the target package may not offer that package's elements."] =
+            "Залежність додати не можна (вийде цикл). Creatio під час роботи завантажує всі сторінки, тож вони працюватимуть, якщо стенд так влаштований (наприклад, тематичний пакет постачає шаблони Freedom UI); дизайнер сторінок цільового пакета може не показувати елементи того пакета.",
+        ["Install these pages anyway (with a warning)?"] = "Усе одно встановити ці сторінки (з попередженням)?",
         ["Report: {0}"] = "Звіт: {0}",
         ["Plan"] = "План",
         ["Install into {0}?"] = "Встановити на {0}?",

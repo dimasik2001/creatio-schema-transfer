@@ -20,7 +20,10 @@ static class Cli
           cst export  --env <src> (--config <list.txt> | --schemas "Pkg->Target:A,B;Pkg2:C") --out <transfer.zip>
                       [--load-to-db [--allow-delete]]
           cst import  --env <dst> --archive <transfer.zip> [--dry-run] [--no-compile] [--rebuild] [--data-designer]
-                      [--work-dir <dir>]
+                      [--work-dir <dir>] [--allow-upward-client-refs]
+                      --allow-upward-client-refs: install pages whose template/parent lives only in a package ABOVE
+                      their target package (cannot be fixed with a dependency, it would be a cycle); a warning instead
+                      of exit 3. Use it when the target stand is built that way (e.g. a theme package ships templates).
           cst inspect --archive <transfer.zip>
           cst restore --env <dst> --backup <work-dir> [--no-compile]
           cst db-tables --env <src> --packages "Pkg1,Pkg2"   (read-only: tables of the packages for the table
@@ -219,7 +222,8 @@ static class Cli
         var options = new ImportOptions
         {
             DryRun = a.Flag("dry-run"), NoCompile = a.Flag("no-compile"), FullRebuild = a.Flag("rebuild"),
-            DataDesigner = a.Flag("data-designer"), WorkDir = workDir
+            DataDesigner = a.Flag("data-designer"), WorkDir = workDir,
+            AllowUpwardClientRefs = a.Flag("allow-upward-client-refs")
         };
         var r = await new Importer(client).ImportAsync(archive, options);
 
@@ -232,6 +236,8 @@ static class Cli
         {
             Console.WriteLine($"Missing dependencies ({r.MissingDependencies.Count}), nothing installed. Report: {r.MissingReportPath}");
             foreach (var m in r.MissingDependencies) Console.WriteLine("  - " + m.Replace("**", ""));
+            if (r.OnlyUpwardClientRefsMissing)
+                Console.WriteLine("Only upward client-schema references are missing: add --allow-upward-client-refs to install them with a warning.");
             return code;
         }
         foreach (var (name, pkg) in r.Placement) Console.WriteLine($"  {name} → {pkg}");
@@ -781,7 +787,7 @@ sealed class Args
 {
     private readonly Dictionary<string, string?> _values = new(StringComparer.OrdinalIgnoreCase);
     private static readonly HashSet<string> Flags = new(StringComparer.OrdinalIgnoreCase) { "json", "verbose", "dry-run", "no-compile", "rebuild", "data-designer", "fix", "load-to-db", "allow-delete",
-        "execute", "rollback", "no-restart", "force", "stats" };
+        "execute", "rollback", "no-restart", "force", "stats", "allow-upward-client-refs" };
 
     public static Args Parse(IEnumerable<string> argv)
     {

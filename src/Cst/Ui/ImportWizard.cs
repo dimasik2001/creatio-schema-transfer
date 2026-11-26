@@ -118,10 +118,11 @@ public sealed class ImportWizard(EnvPicker envs, UiState state, UiLog log, strin
         var defaultWorkDir = Path.Combine(Path.GetDirectoryName(archive)!,
             Path.GetFileNameWithoutExtension(archive) + "_import_" + DateTime.Now.ToString("yyyyMMdd_HHmmss"));
         var workDir = AnsiConsole.Prompt(L.Text(Markup.Escape(T("Work dir (backups, restore.json, log):"))).DefaultValue(defaultWorkDir)).Trim().Trim('"');
+        var allowUpward = false; // set after the user agrees to install pages with upward template references
         ImportOptions Options(bool dry) => new()
         {
             DryRun = dry, NoCompile = chosen.Contains(optNoCompile), FullRebuild = chosen.Contains(optRebuild),
-            DataDesigner = chosen.Contains(optDesigner), WorkDir = workDir,
+            DataDesigner = chosen.Contains(optDesigner), WorkDir = workDir, AllowUpwardClientRefs = allowUpward,
             // Conflicts were resolved above; one left now means the target changed meanwhile: stop safely.
             ResolveBindingConflict = c =>
             {
@@ -130,7 +131,8 @@ public sealed class ImportWizard(EnvPicker envs, UiState state, UiLog log, strin
             }
         };
 
-        // 6. Dry run (always)
+        // 6. Dry run (always; once more after the user allows upward client references)
+        dryRun:
         Header(target, "dry run");
         var plan = new List<string>();
         void Collect(string line) => plan.Add(line);
@@ -145,6 +147,17 @@ public sealed class ImportWizard(EnvPicker envs, UiState state, UiLog log, strin
             return Next.Done;
         }
         finally { log.InfoWritten -= Collect; }
+        if (dry.OnlyUpwardClientRefsMissing)
+        {
+            // Pages whose template/parent lives only in a package above their target package: a dependency would be a
+            // cycle. Creatio loads all client schemas at run time, so such stands work; the user decides.
+            AnsiConsole.MarkupLine($"[yellow]{Markup.Escape(T("Pages reference templates that live only in a package above their target package:"))}[/]");
+            foreach (var u in dry.UpwardClientRefs) AnsiConsole.MarkupLine($"  [yellow]•[/] {Markup.Escape(u)}");
+            AnsiConsole.MarkupLine(Markup.Escape(T("A dependency cannot be added (it would be a cycle). Creatio loads all pages at run time, so they work if the target stand is built this way (for example, a theme package ships Freedom templates); the page designer of the target package may not offer that package's elements.")));
+            if (!UiInput.Confirm(T("Install these pages anyway (with a warning)?"), false)) return Next.Done;
+            allowUpward = true;
+            goto dryRun;
+        }
         if (dry.MissingDependencies.Count > 0)
         {
             AnsiConsole.MarkupLine($"[red]{Markup.Escape(F("Missing on {0} ({1}); nothing can be installed:", target.Name, dry.MissingDependencies.Count))}[/]");

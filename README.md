@@ -54,6 +54,13 @@ Files in a `bin` folder or `*.config` take effect after the Creatio application 
 
 - Target packages must already exist; missing packages, package dependencies or schemas are listed in
   `<archive>.missing.md` and nothing is installed (exit code 3).
+- A page (client schema) whose template/parent lives only in a package **above** its target package cannot get
+  that dependency (it would be a cycle). Some stands are built like that, for example when a theme package ships
+  Freedom templates that the base packages of that version lack. Creatio loads every client schema at run time,
+  so such pages work.
+  - CLI: `import --allow-upward-client-refs` installs them with a warning. Without it the import stops with exit 3,
+    and the output suggests the flag when these are the only missing items.
+  - Console UI: after the dry run it lists them and asks (default No).
 - `DbEngine` of the target stand (MSSql | PostgreSql | Oracle) decides which SQL scripts run.
 - Import order: SQL BeforePackage → schemas → DB structure → compile → SQL AfterPackage → data → SQL AfterSchemaData.
 - Exit codes: 0 ok, 1 usage/config, 2 validation, 3 missing dependencies, 4 install failed, 5 compile errors, 10 unexpected.

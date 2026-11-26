@@ -21,6 +21,13 @@ public sealed class ImportOptions
     /// Null: ask on the console (abort when the input is redirected).
     /// </summary>
     public Func<ElementInstaller.BindingConflict, ElementInstaller.ConflictDecision>? ResolveBindingConflict { get; init; }
+    /// <summary>
+    /// Install client schemas (pages) whose parent/referenced client schema lives only in a package ABOVE the target
+    /// package (that package already depends on the target, so the dependency cannot be added). Creatio loads every
+    /// package's client schemas at run time, so such pages work; seen on customer stands where a theme package ships
+    /// Freedom templates that the base packages of that version lack. Off: these references stop the import (exit 3).
+    /// </summary>
+    public bool AllowUpwardClientRefs { get; init; }
 }
 
 /// <summary>Stage names reported through <see cref="Log.Stage"/> during an import, in order.</summary>
@@ -36,6 +43,14 @@ public sealed class ImportResult
     public List<string> Notes { get; } = [];
     public List<string> Warnings { get; } = [];
     public List<string> MissingDependencies { get; } = [];
+    /// <summary>
+    /// Client-schema references to a package above the target package ("upward"). When they are the only reason
+    /// in <see cref="MissingDependencies"/>, <see cref="ImportOptions.AllowUpwardClientRefs"/> lets the import go on.
+    /// Each entry: "Package → UpperPackage: Element → Referenced".
+    /// </summary>
+    public List<string> UpwardClientRefs { get; } = [];
+    /// <summary>True when every missing dependency is an upward client-schema reference (allowed by the option).</summary>
+    public bool OnlyUpwardClientRefsMissing { get; set; }
     public List<string> CompileErrors { get; } = [];
     public string? MissingReportPath { get; set; }
     public string WorkDir { get; set; } = "";
@@ -53,6 +68,8 @@ public sealed class ImportResult
 /// </summary>
 public sealed class Importer(CreatioClient client)
 {
+    private const string ClientUnitManager = "ClientUnitSchemaManager";
+
     private sealed class TargetPackage
     {
         public required string Name { get; init; }
@@ -67,11 +84,13 @@ public sealed class Importer(CreatioClient client)
         /// Terrasoft.Configuration. Reported as a warning then, not as a missing dependency.
         /// </summary>
         public Dictionary<string, SortedSet<string>> SoftRequires { get; } = new(StringComparer.OrdinalIgnoreCase);
+        /// <summary>References from client schemas to client schemas (pages to their templates/parents).</summary>
+        public Dictionary<string, SortedSet<string>> ClientRequires { get; } = new(StringComparer.OrdinalIgnoreCase);
 
         /// <summary>Records that this package needs <paramref name="package"/> because of one reference ("A → B").</summary>
-        public void Require(string package, string reason, bool soft = false)
+        public void Require(string package, string reason, bool soft = false, bool client = false)
         {
-            var map = soft ? SoftRequires : Requires;
+            var map = client ? ClientRequires : soft ? SoftRequires : Requires;
             if (!map.TryGetValue(package, out var reasons)) map[package] = reasons = new(StringComparer.OrdinalIgnoreCase);
             reasons.Add(reason);
         }
@@ -199,12 +218,17 @@ public sealed class Importer(CreatioClient client)
                     // One UId may live in several packages: the base schema plus replacements, or copies saved with
                     // ExtendParent = false (e.g. a template copied into a theme package by a schema import). The
                     // reference is satisfied when any of them is in the target package's hierarchy; only otherwise
-                    // the base (non-replacing) one decides which package is missing.
+                    // the original decides which package is missing: non-replacing first, then a package that
+                    // cannot be changed (installed from repository: the base owner, not a customer copy).
                     if (els.Any(e => pkgById.TryGetValue(e.PackageId, out var ep) && hierarchy.Contains(ep.Name))) continue;
-                    var el = els.OrderBy(e => e.ExtendParent).First();
+                    var el = els.OrderBy(e => e.ExtendParent)
+                        .ThenBy(e => pkgById.TryGetValue(e.PackageId, out var ep) && ep.IsEditable)
+                        .First();
                     var pkgName = pkgById[el.PackageId].Name;
+                    var client = item.Kind == ItemKind.Schema && item.Manager == ClientUnitManager
+                        && el.Kind == ItemKind.Schema && el.ManagerName == ClientUnitManager;
                     if (!pkgName.Equals(t.Name, StringComparison.OrdinalIgnoreCase))
-                        t.Require(pkgName, $"{ItemLabel(item)} → {el.Name} ({ElementKindLabel(el.Kind, el.ManagerName)})", soft);
+                        t.Require(pkgName, $"{ItemLabel(item)} → {el.Name} ({ElementKindLabel(el.Kind, el.ManagerName)})", soft, client);
                 }
             }
         }
@@ -216,12 +240,33 @@ public sealed class Importer(CreatioClient client)
                 foreach (var d in deps) if (pkgById.TryGetValue(d, out var dp)) Closure(dp.Name, seen);
             return seen;
         }
+        var upwardOnlyEntries = 0; // missing entries whose only reason is an upward client-schema reference
         foreach (var t in targets.Values)
         {
             var closure = Closure(t.Name);
-            foreach (var r in t.Requires.Keys.Concat(t.SoftRequires.Keys).Distinct(StringComparer.OrdinalIgnoreCase).Where(r => !closure.Contains(r)).ToList())
+            foreach (var r in t.Requires.Keys.Concat(t.SoftRequires.Keys).Concat(t.ClientRequires.Keys)
+                         .Distinct(StringComparer.OrdinalIgnoreCase).Where(r => !closure.Contains(r)).ToList())
             {
                 var hard = t.Requires.GetValueOrDefault(r)?.ToList() ?? [];
+                var clientRefs = t.ClientRequires.GetValueOrDefault(r)?.ToList() ?? [];
+                var upward = Closure(r).Contains(t.Name);
+                if (clientRefs.Count > 0 && upward)
+                {
+                    // A page whose template/parent lives only in a package above: the dependency cannot be added.
+                    foreach (var x in clientRefs) result.UpwardClientRefs.Add($"{t.Name} → {r}: {x}");
+                    if (options.AllowUpwardClientRefs)
+                        result.Warnings.Add($"Client schemas in {t.Name} reference {r}, a package above it ({r} depends on {t.Name}); " +
+                            "installed because upward client references are allowed (--allow-upward-client-refs). Creatio loads all client " +
+                            $"schemas at run time, but the designers of {t.Name} may not offer {r}'s elements:" +
+                            string.Concat(clientRefs.Select(x => "\n    - " + x)));
+                    else
+                    {
+                        if (hard.Count == 0 && (t.SoftRequires.GetValueOrDefault(r)?.Count ?? 0) == 0) upwardOnlyEntries++;
+                        hard.AddRange(clientRefs);
+                    }
+                    clientRefs = [];
+                }
+                hard.AddRange(clientRefs);
                 var soft = t.SoftRequires.GetValueOrDefault(r)?.ToList() ?? [];
                 // Process references are fine while both packages compile into Terrasoft.Configuration.
                 var separate = new[] { t.Existing, pkgByName.GetValueOrDefault(r) }.Where(p => p?.IsSeparateAssembly == true).Select(p => p!.Name).ToList();
@@ -245,6 +290,13 @@ public sealed class Importer(CreatioClient client)
 
         if (missing.Count > 0)
         {
+            // Would the import go on if upward client references were allowed? (the UI asks, the CLI suggests the flag)
+            result.OnlyUpwardClientRefsMissing = !options.AllowUpwardClientRefs && upwardOnlyEntries > 0
+                && missing.Count == upwardOnlyEntries;
+            if (result.UpwardClientRefs.Count > 0 && !options.AllowUpwardClientRefs)
+                missing.Add("The client schemas (pages) listed above reference templates/parents that live only in a package ABOVE their target package. " +
+                    "If that is how the target stand is built (e.g. a theme package ships Freedom templates), run the import again with " +
+                    "--allow-upward-client-refs (the console UI asks): they are then installed with a warning.");
             result.MissingReportPath = WriteMissingReport(archivePath, missing);
             return result;
         }
