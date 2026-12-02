@@ -39,6 +39,11 @@ static partial class Cli
                       temporary SQL script in a writable package (Custom, or --host) does the same and keeps the
                       originals in a marker in SysPackage.Description. Locking a package that was not unlocked this
                       way sets InstallType 1.
+          cst pkg-to-db --env <e> --packages "Pkg1,Pkg2" [--dry-run] [--allow-delete]
+                      FSM stand: loads ONLY these packages from the files into the DB (Creatio's LoadPackagesToDB;
+                      clio pkg-to-db does all packages). Same check as export --load-to-db: stops if the load would
+                      delete DB elements that have no folder on disk (or "Path" is not set), unless --allow-delete.
+                      --dry-run only shows what would be loaded and deleted. C# changes still need a compile.
           cst db-tables --env <src> --packages "Pkg1,Pkg2"   (read-only: tables of the packages for the table
                       data transfer — rows, approximate size, default mode, lookup references; thresholds in
                       the "DbData" section of appsettings.json)
@@ -143,6 +148,7 @@ static partial class Cli
                 "restore" => await RestoreAsync(a, json),
                 "pkg-lock" => await PackageLockAsync(a, json, unlock: false),
                 "pkg-unlock" => await PackageLockAsync(a, json, unlock: true),
+                "pkg-to-db" => await PkgToDbAsync(a, json),
                 "call" => await CallAsync(a),
                 "db-tables" => await DbTablesAsync(a, json),
                 "gate-status" => await GateStatusAsync(a, json),
@@ -239,6 +245,50 @@ static partial class Cli
         if (r.Changes.Count > 40) Console.WriteLine($"  ... {r.Changes.Count - 40} more");
         if (r.Changes.Count == 0) Console.WriteLine("  nothing to load: the DB already matches the files.");
         return r;
+    }
+
+    /// <summary>
+    /// cst pkg-to-db --env &lt;e&gt; --packages "A,B" [--allow-delete] [--dry-run]: clio pkg-to-db for the named packages
+    /// only, with the same check as export --load-to-db (stops when the load would delete DB elements without a folder).
+    /// </summary>
+    static async Task<int> PkgToDbAsync(Args a, bool json)
+    {
+        var names = a.Required("packages").Split([',', ';'], StringSplitOptions.RemoveEmptyEntries)
+            .Select(n => n.Trim()).Where(n => n.Length > 0).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+        if (names.Count == 0) throw new ArgumentException("--packages: no package names.");
+        var allowDelete = a.Flag("allow-delete");
+        using var client = await ConnectAsync(a);
+        var plan = await FsmLoader.PlanAsync(client, names);
+        if (plan.IsFsm == false)
+            throw new TransferException(["File system development mode is off on this stand: there is nothing on disk to load. Nothing was loaded."]);
+        if (plan.IsFsm == null) Log.Warn("The stand does not report its FSM state (GetIsFileDesignMode); trying anyway.");
+        foreach (var p in plan.NotOnDisk) Log.Warn($"Package {p} has no folder in {plan.PkgPath}; it is not loaded.");
+        if (plan.Packages.Count == 0)
+            throw new TransferException([$"None of the packages has a folder in {plan.PkgPath}. Nothing was loaded."]);
+        if (!plan.DiskChecked && !allowDelete && !a.Flag("dry-run"))
+            throw new TransferException([
+                "The stand has no \"Path\" (Creatio folder) in appsettings.json, so cst cannot check what the load would delete. "
+                + "Loading deletes from the DB every element of these packages that has no folder on disk: " + string.Join(", ", plan.Packages)
+                + ". Set \"Path\" (or --root) or pass --allow-delete to load anyway. Nothing was loaded."]);
+        foreach (var d in plan.WillDelete) Console.WriteLine("  will delete from the DB: " + d);
+        if (a.Flag("dry-run"))
+        {
+            if (json) { PrintJson(new { ok = true, dryRun = true, packages = plan.Packages, notOnDisk = plan.NotOnDisk, willDelete = plan.WillDelete, diskChecked = plan.DiskChecked }); return 0; }
+            Console.WriteLine($"Dry run: would load {string.Join(", ", plan.Packages)}; "
+                + (plan.DiskChecked ? $"{plan.WillDelete.Count} element(s) would be deleted from the DB." : "deletions not checked (no \"Path\")."));
+            return 0;
+        }
+        if (plan.WillDelete.Count > 0 && !allowDelete)
+            throw new TransferException([$"Loading would DELETE {plan.WillDelete.Count} element(s) from the DB (listed above; in the DB, not on disk). Nothing was loaded; pass --allow-delete to load anyway."]);
+        var r = await FsmLoader.LoadAsync(client, plan.Packages);
+        if (json) { PrintJson(new { ok = r.Errors.Count == 0, packages = plan.Packages, notOnDisk = plan.NotOnDisk, changes = r.Changes, errors = r.Errors }); return r.Errors.Count == 0 ? 0 : 4; }
+        foreach (var c in r.Changes) Console.WriteLine("  loaded " + c);
+        if (r.Changes.Count == 0) Console.WriteLine("  nothing to load: the DB already matches the files.");
+        if (r.Errors.Count > 0)
+            throw new InstallException($"Loading failed for {r.Errors.Count} element(s); elements without errors were loaded ({r.Changes.Count} change(s))."
+                + Environment.NewLine + "  - " + string.Join(Environment.NewLine + "  - ", r.Errors));
+        if (r.Changes.Count > 0) Console.WriteLine("Compile the changed packages for C# changes to take effect (e.g. clio compile-package <name>).");
+        return 0;
     }
 
     static async Task<int> ImportAsync(Args a, bool json)
