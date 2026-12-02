@@ -1,0 +1,29 @@
+# Import wizard into a LOCKED target package: answers Yes to "Unlock them for the install?", sees the dry-run plan
+# with the unlock step, then declines the installation (nothing is written, the package stays locked).
+# Needs: a settings folder whose only stand is dev, archives\ with an archive into UtkCstSource (newest), and
+# UtkCstSource locked on dev (cst pkg-lock --env dev --packages UtkCstSource; unlock it again afterwards).
+wait:main menu
+Down                  # Import
+Enter
+wait:target stand
+Enter                 # dev (the only stand)
+wait:archive list
+Enter                 # newest archive
+wait:preview
+Enter                 # Continue
+wait:options
+Enter                 # no options
+Enter                 # default work dir
+wait:locked packages question
+Y
+Enter                 # unlock for the install
+wait:dry run plan with the unlock step
+Enter                 # "Install into dev?" -> default No
+wait:main menu again
+Down
+Down
+Down
+Down
+Down
+Down                  # Quit
+Enter

@@ -11,6 +11,9 @@ using System.Text.RegularExpressions;
 using Spectre.Console;
 using Spectre.Console.Rendering;
 
+System.Globalization.CultureInfo.DefaultThreadCurrentCulture = System.Globalization.CultureInfo.InvariantCulture;
+System.Globalization.CultureInfo.CurrentCulture = System.Globalization.CultureInfo.InvariantCulture;
+
 if (args.Length < 3)
 {
     Console.Error.WriteLine("usage: Cst.UiScenario <appsettings.json> <scenario.keys> <transcript.txt> [width] [height]");

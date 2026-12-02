@@ -489,3 +489,6 @@ appsettings.json
 *_import_*/
 # cst: UI scenario runner output
 tests/Cst.UiScenario/out/
+
+# local publish snapshots (may hold appsettings.json with passwords)
+publish*.zip

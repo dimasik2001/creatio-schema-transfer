@@ -1,0 +1,48 @@
+# Database dump of dev THROUGH CstGate (installed on dev): stand, gate check, table browser (Ctrl+L large only,
+# SysImage -> needed), preview of what SysImage keeps, back to the main menu. Nothing is dumped or written.
+wait:main menu
+Down
+Down
+Down
+Down                  # Database dump
+Enter
+wait:dump menu
+Enter                 # Dump a database
+wait:read the source how
+Enter                 # A stand, through CstGate
+wait:stand list
+Enter                 # dev (the only stand in the scenario settings)
+wait:what to leave out (gate is installed: no question)
+Enter                 # Select
+wait:table browser
+Ctrl+L                # large and left-out tables only
+text:SysImage
+wait:filter by typing (SysImage is not large: Ctrl+L hides it)
+Ctrl+L                # all tables again
+Space                 # SysImage: full -> needed
+F2
+wait:summary
+Down                  # Preview
+Enter
+wait:preview: SysImage keeps the referenced rows
+Enter                 # any key
+wait:summary again
+Down
+Down
+Down
+Down
+Down
+Down                  # Main menu
+Enter
+wait:dump menu again
+Down
+Down                  # Back
+Enter
+wait:main menu again
+Down
+Down
+Down
+Down
+Down
+Down                  # Quit
+Enter

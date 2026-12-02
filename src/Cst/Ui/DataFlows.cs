@@ -53,7 +53,7 @@ public sealed class DataFlows(EnvPicker envs, UiState state, UiLog log, string b
 
     private static void Error(string text) => AnsiConsole.MarkupLine($"[red]{Markup.Escape(text)}[/]");
 
-    private async Task<T?> WithStatusAsync<T>(string title, Func<Action<string>, Task<T>> work)
+    internal async Task<T?> WithStatusAsync<T>(string title, Func<Action<string>, Task<T>> work)
     {
         T? result = default;
         log.Quiet = true;
@@ -69,7 +69,7 @@ public sealed class DataFlows(EnvPicker envs, UiState state, UiLog log, string b
     // ------------------------------------------------------------------ gate
 
     /// <summary>Checks CstGate on the stand; offers to install or update it. False = cannot go on.</summary>
-    private async Task<bool> EnsureGateAsync(StandSession stand)
+    internal async Task<bool> EnsureGateAsync(StandSession stand)
     {
         var gate = new GateClient(stand.Client);
         var embedded = GateInstaller.EmbeddedVersion;
@@ -640,7 +640,7 @@ public sealed class DataFlows(EnvPicker envs, UiState state, UiLog log, string b
     // ------------------------------------------------------------------ files
 
     /// <summary>Recent files plus those in &lt;settings folder&gt;\&lt;folder&gt;, newest first; or a typed path.</summary>
-    private string? PickFile(string title, List<string> recent, string folder, string mask)
+    internal string? PickFile(string title, List<string> recent, string folder, string mask)
     {
         const string typed = "\u0000typed", back = "\u0000back";
         var found = new Dictionary<string, DateTime>(StringComparer.OrdinalIgnoreCase);

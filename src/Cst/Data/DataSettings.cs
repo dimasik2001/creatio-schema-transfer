@@ -21,6 +21,10 @@ public sealed class DataSettings
     public int ScriptRows { get; set; } = 1000;
     /// <summary>Largest temporary SQL script body (MB). A ~21 MB body was refused with HTTP 400 on creatio-dev.</summary>
     public double ScriptMb { get; set; } = 4;
+    /// <summary>db-dump: target size (MB, by the table's average row size) of one page of rows read through CstGate.</summary>
+    public double DumpPageMb { get; set; } = 16;
+    /// <summary>db-dump: most rows in one page.</summary>
+    public int DumpPageRows { get; set; } = 20000;
 
     public bool IsLarge(long rows, long bytes) =>
         bytes >= LargeTableMb * 1024 * 1024 || (LargeTableRows is { } r && rows >= r);

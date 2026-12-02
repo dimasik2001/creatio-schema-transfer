@@ -5,7 +5,9 @@ Standalone command-line tool that transfers selected Creatio schemas, SQL script
 in dependency order. It uses only standard Creatio HTTP services (no clio, no cliogate).
 
 It also moves **rows of tables** between stands (full or partial, with references kept consistent) —
-see [Table data](#table-data). Only that mode needs CstGate, cst's own SQL gateway package.
+see [Table data](#table-data) — and makes a **dump of a whole database** that can be restored into an empty one,
+with big tables left out — see [Database dump](#database-dump). Only these modes need CstGate, cst's own SQL
+gateway package (the dump can also read the database directly).
 
 Run without arguments in a console window for an interactive UI (English or Ukrainian).
 
@@ -61,6 +63,19 @@ Files in a `bin` folder or `*.config` take effect after the Creatio application 
   - CLI: `import --allow-upward-client-refs` installs them with a warning. Without it the import stops with exit 3,
     and the output suggests the flag when these are the only missing items.
   - Console UI: after the dry run it lists them and asks (default No).
+- Locked target packages stop the import before anything is changed (exit 2). Creatio's designers and
+  ImportWorkspaceItem refuse a "third-party" package: `Maintainer` other than the `Maintainer` system setting, or
+  `InstallType` other than 0 (installed from repository, or locked with `clio lock-package` / `cst pkg-lock`).
+  - CLI: `import --unlock` unlocks them right before the install and locks them again afterwards, also when the
+    import fails. The work dir records them, and `restore` unlocks them for its own writes and locks them again.
+  - Console UI: after the dry run it lists them and asks (default No).
+  - `cst pkg-unlock --env <e> --packages "A,B"` / `cst pkg-lock ...` change the lock by hand, without cliogate.
+    Unlock uses Creatio's hotfix mode (`PackageService/StartPackageHotfix`, 8.3 and 10.0): the current Maintainer and
+    InstallType 0, originals kept by Creatio in `SysPackageHotfixInfo`; lock calls `FinishPackageHotfix` and the
+    originals come back (the package then shows as "was hotfixed"). On cores without hotfix mode a temporary SQL
+    script in a writable package (`Custom`, or `--host <pkg>`) does the same and keeps the originals in a
+    `{cst-unlocked ...}` marker at the start of `SysPackage.Description` (MSSql and PostgreSql only). Locking a
+    package that was not unlocked this way sets InstallType 1.
 - `DbEngine` of the target stand (MSSql | PostgreSql | Oracle) decides which SQL scripts run.
 - Import order: SQL BeforePackage → schemas → DB structure → compile → SQL AfterPackage → data → SQL AfterSchemaData.
 - Exit codes: 0 ok, 1 usage/config, 2 validation, 3 missing dependencies, 4 install failed, 5 compile errors, 10 unexpected.
@@ -146,5 +161,33 @@ cst db-sql     --env dev --sql "SELECT TOP 5 * FROM Account"  # ad-hoc SQL throu
 - Creatio caches lookups and settings: clear Redis or restart the application after importing cached tables.
 
 Design notes and test results (in Russian): `docs/db-transfer.md`.
+
+## Database dump
+
+A copy of a whole Creatio database (MSSQL) — structure and rows — that is restored into an **empty** database and
+gives a working Creatio. All tables are dumped by default; big ones can be left out, and references into them stay
+consistent: `needed` takes only the rows the dump references, `null` writes NULL instead.
+
+```bash
+cst db-dump-tables  --env dev --out dump-plan.txt               # tables by size, category, references; a plan
+cst db-dump         --env dev --plan dump-plan.txt --preview    # what the left-out tables keep, who references them
+cst db-dump         --env dev --plan dump-plan.txt --out dump.zip
+cst db-dump         --source-connection "<cs>" --plan dump-plan.txt --out dump.zip   # directly, no CstGate
+cst db-dump-inspect --archive dump.zip
+cst db-dump-restore --archive dump.zip --connection "<cs of an empty database>" --dry-run
+```
+
+- `--env` reads through CstGate; `--source-connection` (or `CST_DUMP_SOURCE_CONNECTION`) reads SQL Server directly:
+  about 3× faster, and in one SNAPSHOT transaction when the database allows it.
+- Dumped: tables with defaults, identity, computed columns and keys; indexes, unique and check constraints, foreign
+  keys; views, procedures, functions, triggers (also disabled and INSTEAD OF); types, sequences, synonyms; extended
+  properties (Creatio keeps its `TS.*` metadata there). Not dumped: users, roles, permissions.
+- References from views (computed values) are followed too. `Sys<T>Right` / `Sys<T>Lcz` of a left-out table follow
+  the rows kept in it.
+- The restore needs an existing, empty database (`--connection` or `CST_DUMP_CONNECTION`) and writes rows with bulk
+  copy, without firing triggers. Then point Creatio's ConnectionStrings.config at it and flush Redis.
+- In the UI: main menu → Database dump (saved connections: appsettings.json `"DbConnections": { "name": "cs" }`).
+
+Design notes and test results (in Russian): `docs/db-dump.md`.
 
 `cst --help` prints the full reference. `tests/postgresql/` holds read-only check scripts for a PostgreSQL stand.

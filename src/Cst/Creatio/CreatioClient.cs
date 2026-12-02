@@ -405,6 +405,30 @@ public sealed class CreatioClient : IDisposable
         EnsureBaseResponse(resp, text, $"SqlScriptSchemaDesignerService/SaveSchema({name})");
     }
 
+    /// <summary>
+    /// Saves <paramref name="sql"/> as a temporary SQL script element (CstTmp_*) in the package, executes it and deletes
+    /// it. The SQL designer already executes a script for the current engine when saving it (validation), so errors in
+    /// the script come back from the save (the real error text is in SysPackageSqlScript.LastError).
+    /// Returns a message when the temporary script could not be deleted, else null.
+    /// </summary>
+    public async Task<string?> RunTemporarySqlAsync(Guid packageUId, string sql, int dbEngineType)
+    {
+        var uId = Guid.NewGuid();
+        var name = "CstTmp_" + uId.ToString("N")[..12];
+        string? notDeleted = null;
+        try
+        {
+            await SaveSqlScriptAsync(uId, name, packageUId, sql, 1 /* AfterPackage */, dbEngineType, [], false);
+            await InstallSqlScriptsAsync([uId]);
+        }
+        finally
+        {
+            try { await DeleteWorkspaceItemAsync(uId, WorkspaceSqlScript, name); }
+            catch (Exception ex) { notDeleted = $"temporary SQL script {name} ({uId}) was not deleted: {ex.Message}"; }
+        }
+        return notDeleted;
+    }
+
     /// <summary>Executes SQL script elements stored in the DB (WorkspaceExplorerService/InstallSqlScripts).</summary>
     public async Task InstallSqlScriptsAsync(IEnumerable<Guid> uIds)
     {

@@ -8,7 +8,7 @@ using Cst.Creatio;
 using Cst.Packaging;
 using Cst.Transfer;
 
-static class Cli
+static partial class Cli
 {
     const string Usage = """
         cst — transfer selected Creatio schemas, SQL scripts and data bindings between environments.
@@ -20,12 +20,25 @@ static class Cli
           cst export  --env <src> (--config <list.txt> | --schemas "Pkg->Target:A,B;Pkg2:C") --out <transfer.zip>
                       [--load-to-db [--allow-delete]]
           cst import  --env <dst> --archive <transfer.zip> [--dry-run] [--no-compile] [--rebuild] [--data-designer]
-                      [--work-dir <dir>] [--allow-upward-client-refs]
+                      [--work-dir <dir>] [--allow-upward-client-refs] [--unlock]
+                      --unlock: target packages that are locked (installed from repository or locked with
+                      clio lock-package / cst pkg-lock) are unlocked for the install and locked again afterwards,
+                      also when the import fails. Without it such packages stop the import (exit 2), nothing changed.
                       --allow-upward-client-refs: install pages whose template/parent lives only in a package ABOVE
                       their target package (cannot be fixed with a dependency, it would be a cycle); a warning instead
                       of exit 3. Use it when the target stand is built that way (e.g. a theme package ships templates).
           cst inspect --archive <transfer.zip>
           cst restore --env <dst> --backup <work-dir> [--no-compile]
+                      (packages the import unlocked with --unlock are unlocked for the restore and locked again)
+          cst pkg-unlock --env <e> --packages "Pkg1,Pkg2" [--host <pkg>]
+          cst pkg-lock   --env <e> --packages "Pkg1,Pkg2" [--host <pkg>]
+                      make packages writable for the designers / lock them again. Creatio refuses a package whose
+                      Maintainer is not the "Maintainer" system setting or whose InstallType is not 0. Unlock uses
+                      Creatio's hotfix mode (PackageService StartPackageHotfix: current Maintainer + InstallType 0,
+                      originals kept by Creatio); lock finishes it (originals back). Cores without hotfix mode: a
+                      temporary SQL script in a writable package (Custom, or --host) does the same and keeps the
+                      originals in a marker in SysPackage.Description. Locking a package that was not unlocked this
+                      way sets InstallType 1.
           cst db-tables --env <src> --packages "Pkg1,Pkg2"   (read-only: tables of the packages for the table
                       data transfer — rows, approximate size, default mode, lookup references; thresholds in
                       the "DbData" section of appsettings.json)
@@ -44,6 +57,15 @@ static class Cli
                       in dependency order; missing references stop it (exit 3); --dry-run rolls everything back
           cst db-inspect --archive <data.zip>
           cst db-restore --env <dst> --backup <work-dir>   deletes inserted rows, puts back updated ones
+
+        Database dump (MSSql; a whole Creatio database into an EMPTY database, big tables left out):
+          cst db-dump-tables  (--env <src> | --source-connection "<cs>") [--out <plan.txt>]   tables by size, category, references
+          cst db-dump         (--env <src> | --source-connection "<cs>") [--plan <plan.txt>] (--out <dump.zip> | --preview)
+                      --env reads through CstGate; --source-connection (or CST_DUMP_SOURCE_CONNECTION without --env) reads the
+                      source SQL Server directly: faster, no CstGate, one SNAPSHOT transaction when the database allows it
+          cst db-dump-inspect --archive <dump.zip>
+          cst db-dump-restore --archive <dump.zip> [--connection "<connection string>"] [--dry-run]
+                      connection string also from CST_DUMP_CONNECTION; the database must exist and be empty
           cst db-sql --env <e> (--sql "..." | --file q.sql) [--params-file p.json] [--max-rows N] [--execute [--rollback]]
                       runs SQL through the gate: SELECT rows as a table; --execute = statements in one
                       transaction, --rollback = run and roll back (dry run)
@@ -119,6 +141,8 @@ static class Cli
                 "binding-sql" => BindingSqlDump(a),
                 "binding-check" => await BindingCheckAsync(a),
                 "restore" => await RestoreAsync(a, json),
+                "pkg-lock" => await PackageLockAsync(a, json, unlock: false),
+                "pkg-unlock" => await PackageLockAsync(a, json, unlock: true),
                 "call" => await CallAsync(a),
                 "db-tables" => await DbTablesAsync(a, json),
                 "gate-status" => await GateStatusAsync(a, json),
@@ -129,6 +153,10 @@ static class Cli
                 "db-import" => await DbImportAsync(a, json),
                 "db-inspect" => DbInspect(a, json),
                 "db-restore" => await DbRestoreAsync(a, json),
+                "db-dump-tables" => await DbDumpTablesAsync(a, json),
+                "db-dump" => await DbDumpAsync(a, json),
+                "db-dump-inspect" => DbDumpInspect(a, json),
+                "db-dump-restore" => await DbDumpRestoreAsync(a, json),
                 _ => Fail(1, $"Unknown command '{argv[0]}'. Run cst --help.")
             };
         }
@@ -223,9 +251,15 @@ static class Cli
         {
             DryRun = a.Flag("dry-run"), NoCompile = a.Flag("no-compile"), FullRebuild = a.Flag("rebuild"),
             DataDesigner = a.Flag("data-designer"), WorkDir = workDir,
-            AllowUpwardClientRefs = a.Flag("allow-upward-client-refs")
+            AllowUpwardClientRefs = a.Flag("allow-upward-client-refs"), UnlockLockedPackages = a.Flag("unlock")
         };
-        var r = await new Importer(client).ImportAsync(archive, options);
+        ImportResult r;
+        try { r = await new Importer(client).ImportAsync(archive, options); }
+        catch (LockedPackagesException ex) when (json)
+        {
+            PrintJson(new { ok = false, exitCode = 2, errors = ex.Errors, lockedPackages = ex.Packages });
+            return 2;
+        }
 
         int code = r.MissingDependencies.Count > 0 ? 3 : r.CompileErrors.Count > 0 ? 5 : 0;
         if (json) { PrintJson(new { ok = code == 0, exitCode = code, result = r }); return code; }
@@ -254,6 +288,25 @@ static class Cli
             if (r.StoppedAfterCompile) Console.WriteLine("SQL AfterPackage/AfterSchemaData scripts and data bindings were NOT installed. Fix the errors and import again.");
         }
         return code;
+    }
+
+    /// <summary>cst pkg-lock / pkg-unlock --env &lt;e&gt; --packages "A,B" [--host &lt;pkg&gt;]</summary>
+    static async Task<int> PackageLockAsync(Args a, bool json, bool unlock)
+    {
+        var names = a.Required("packages").Split([',', ';']).Select(n => n.Trim()).Where(n => n.Length > 0).ToList();
+        if (names.Count == 0) throw new ArgumentException("--packages: no package names.");
+        using var client = await ConnectAsync(a);
+        var packages = (await new Catalog(client).LoadPackagesAsync()).GroupBy(p => p.Name, StringComparer.OrdinalIgnoreCase).ToDictionary(g => g.Key, g => g.First(), StringComparer.OrdinalIgnoreCase);
+        foreach (var n in names.Where(n => unlock && packages.TryGetValue(n, out var p) && !p.IsOwn))
+            Log.Warn($"{n} is a vendor package (Maintainer {packages[n].Maintainer}); changes in it are lost when it is updated from the repository.");
+        var pl = new PackageLock(client);
+        var changes = unlock ? await pl.UnlockAsync(names, a.Value("host")) : await pl.LockAsync(names, a.Value("host"));
+        if (json) { PrintJson(new { ok = true, packages = changes }); return 0; }
+        foreach (var c in changes)
+            Console.WriteLine(c.Changed
+                ? $"  {c.Name}: {c.Before} → {c.After}"
+                : $"  {c.Name}: already {c.After}");
+        return 0;
     }
 
     /// <summary>
@@ -787,7 +840,7 @@ sealed class Args
 {
     private readonly Dictionary<string, string?> _values = new(StringComparer.OrdinalIgnoreCase);
     private static readonly HashSet<string> Flags = new(StringComparer.OrdinalIgnoreCase) { "json", "verbose", "dry-run", "no-compile", "rebuild", "data-designer", "fix", "load-to-db", "allow-delete",
-        "execute", "rollback", "no-restart", "force", "stats", "allow-upward-client-refs" };
+        "execute", "rollback", "no-restart", "force", "stats", "allow-upward-client-refs", "unlock", "preview" };
 
     public static Args Parse(IEnumerable<string> argv)
     {

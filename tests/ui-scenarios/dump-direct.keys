@@ -1,0 +1,54 @@
+# Database dump of dev through a DIRECT connection (CST_DUMP_SOURCE_CONNECTION), ConfActivityLog left out as "null"
+# with the table browser, preview of references, dump archive into <settings folder>\dumps\. Nothing is written to a stand.
+# Needs: CST_DUMP_SOURCE_CONNECTION (the only connection offered: no "DbConnections" in the scenario settings).
+wait:main menu
+Down
+Down
+Down
+Down                  # Database dump
+Enter
+wait:dump menu
+Enter                 # Dump a database
+wait:read the source how
+Down                  # Direct connection
+Enter
+wait:connection list (variable first)
+Enter                 # CST_DUMP_SOURCE_CONNECTION
+wait:what to leave out
+Enter                 # Select
+wait:table browser (overview loaded)
+text:ConfActivityLog
+Space                 # full -> needed
+Space                 # needed -> null
+F2
+wait:summary with the plan
+Down                  # Preview
+Enter
+wait:preview table
+Enter                 # any key
+wait:summary again
+Enter                 # Dump archive
+wait:dump file name
+Enter                 # default path
+wait:dump result + what next
+Enter                 # Back to the plan
+wait:summary after the dump
+Down
+Down
+Down
+Down
+Down
+Down                  # Main menu
+Enter
+wait:dump menu again
+Down
+Down                  # Back
+Enter
+wait:main menu again
+Down
+Down
+Down
+Down
+Down
+Down                  # Quit
+Enter

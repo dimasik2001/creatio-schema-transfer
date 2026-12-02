@@ -1,3 +1,4 @@
+using System.Net.Http;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Cst.Creatio;
@@ -39,6 +40,31 @@ public sealed class Restorer(CreatioClient client)
             Log.Warn($"{infoPath} does not say which stand it was made on (older cst); make sure it is {client.Url}.");
         else if (!Data.DataImporter.SameStand(stand, client.Url))
             throw new TransferException([$"This backup was made on {stand}, not on {client.Url}. Restore it on that stand."]);
+        // Packages the import unlocked for its install are locked again: unlock them for the restore's writes too.
+        var wasUnlocked = info["unlockedPackages"]?.AsArray().OfType<JsonObject>().Select(o => o["name"]?.ToString()).OfType<string>().ToList() ?? [];
+        var relock = new List<LockChange>();
+        if (wasUnlocked.Count > 0)
+        {
+            var existing = (await new Catalog(client).LoadPackagesAsync()).Select(p => p.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            relock = (await new PackageLock(client).UnlockAsync(wasUnlocked.Where(existing.Contains))).Where(c => c.Changed).ToList();
+        }
+        try { return await RestoreCoreAsync(dir, info, noCompile); }
+        finally
+        {
+            if (relock.Count > 0)
+            {
+                try { await new PackageLock(client).LockAsync(relock.Select(c => c.Name)); }
+                catch (Exception ex) when (ex is CreatioException or ArgumentException or HttpRequestException)
+                {
+                    Log.Warn($"Package(s) {string.Join(", ", relock.Select(c => c.Name))} were unlocked for the restore and could NOT be locked again: {ex.Message}. "
+                        + $"Lock them with: cst pkg-lock --env <target> --packages \"{string.Join(",", relock.Select(c => c.Name))}\"");
+                }
+            }
+        }
+    }
+
+    private async Task<RestoreResult> RestoreCoreAsync(string dir, JsonNode info, bool noCompile)
+    {
         JsonObject[] Arr(string key) => info[key]?.AsArray().OfType<JsonObject>().ToArray() ?? [];
         var schemaBackups = Arr("schemaBackups");
         var sqlBackups = Arr("sqlBackups");

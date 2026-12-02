@@ -1,0 +1,335 @@
+using System.Diagnostics;
+using System.Text.Json.Nodes;
+using Cst.Creatio;
+using Cst.Data;
+using Cst.Transfer;
+
+namespace Cst.Dump;
+
+/// <summary>What a non-full table will hold, computed before any data is read (db-dump --preview and the UI).</summary>
+public sealed class DumpPreviewTable
+{
+    public string Name { get; set; } = "";
+    public string Mode { get; set; } = "";
+    public long SourceRows { get; set; }
+    public long SourceBytes { get; set; }
+    /// <summary>Rows chosen by the mode itself (top/where).</summary>
+    public long OwnRows { get; set; }
+    /// <summary>Distinct Ids the dump references (pull), incl. own rows; dangling references count too.</summary>
+    public long KeptIds { get; set; }
+    public string? CompanionOf { get; set; }
+    /// <summary>References into this table: "Table.Column pull|null (n ids)".</summary>
+    public List<string> Incoming { get; set; } = [];
+}
+
+/// <summary>
+/// db-dump: the structure and rows of a whole Creatio database (MSSql) through CstGate, except what the plan excludes.
+/// References into an excluded table are kept consistent: "pull" takes the referenced rows (closure over other excluded
+/// tables), "null" writes NULL instead of an Id the dump does not hold. Record rights and translations (Sys&lt;T&gt;Right/Lcz)
+/// of an excluded table follow the rows kept in it.
+/// </summary>
+public sealed class DumpExporter(IDumpSource source, DataSettings settings)
+{
+    private readonly IDumpSource _gate = source;
+    private readonly SqlDialect _sql = new("MSSql");
+    private readonly List<string> _warnings = [];
+    private Dictionary<string, DumpTable> _tables = null!;
+    /// <summary>Kept Ids of every non-full table (own rows + pulled).</summary>
+    private readonly Dictionary<string, HashSet<Guid>> _kept = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, long> _ownRows = new(StringComparer.OrdinalIgnoreCase);
+    private List<(DumpEdge Edge, string Policy)> _edges = [];
+    /// <summary>References from database views into non-full tables: always pulled (values may come from code).</summary>
+    private readonly List<DumpEdge> _viewEdges = [];
+
+    public List<DumpPreviewTable> Preview { get; } = [];
+
+    public async Task<DumpManifest> ExportAsync(DumpPlan plan, string? output, bool previewOnly, Action<string>? progress = null)
+    {
+        progress ??= _ => { };
+        var sw = Stopwatch.StartNew();
+        var info = await _gate.OpenAsync();
+        if (info.Engine != "MSSql") throw new TransferException([$"db-dump supports MSSql sources only for now; this stand is {info.Engine}."]);
+        var m = new DumpManifest { SourceUrl = info.Url, Engine = info.Engine, SourceDatabase = info.Database, GateVersion = info.GateVersion, Plan = plan.ToText() };
+        if (info.Note != null) { progress($"Source: {info.Url}, {info.Note}."); if (info.Note.StartsWith("no ")) _warnings.Add(info.Note + "."); }
+
+        // 1. Structure (extended properties only for a real dump: 200 000+ of them on a Creatio database), sizes.
+        await new MsSqlSchemaReader(_gate).ReadAsync(m, progress, withExtendedProperties: !previewOnly && output != null);
+        _tables = m.Tables.GroupBy(t => t.Name, StringComparer.OrdinalIgnoreCase).ToDictionary(g => g.Key, g => g.First(), StringComparer.OrdinalIgnoreCase);
+        foreach (var s in await DumpCatalog.LoadSizesAsync(_gate))
+            if (_tables.TryGetValue(s.Name, out var t)) { t.SourceRows = s.Rows; t.SourceBytes = s.Bytes; }
+
+        // 2. Modes from the plan; companions of non-full tables follow them.
+        var errors = plan.Exclude.Where(e => !_tables.ContainsKey(e.Table)).Select(e => $"exclude: table '{e.Table}' is not in the database.").ToList();
+        if (errors.Count > 0) throw new TransferException(errors);
+        foreach (var t in m.Tables) t.Mode = plan.ModeOf(t.Name).ToString();
+        foreach (var t in m.Tables.Where(t => IsFull(t)))
+        {
+            var main = DumpCatalog.CompanionOf(t.Name, _tables.ContainsKey);
+            if (main != null && !IsFull(_tables[main]) && HasColumn(t, "RecordId")) { t.CompanionOf = main; t.Mode = "rows of " + main; }
+        }
+
+        // 3. References into non-full tables and their policies.
+        progress("Reading references...");
+        foreach (var e in await DumpCatalog.LoadEdgesAsync(_gate, m.Tables))
+        {
+            if (e.View)
+            {
+                if (!IsFull(_tables[e.RefTable]) && _tables[e.RefTable].CompanionOf == null) _viewEdges.Add(e);
+                continue;
+            }
+            var from = _tables[e.Table];
+            var to = _tables[e.RefTable];
+            if (IsFull(to) || to.CompanionOf != null) continue;
+            if (from.CompanionOf != null && e.Column.Equals("RecordId", StringComparison.OrdinalIgnoreCase)) continue;
+            var policy = plan.PolicyFor(e.Table, e.Column) ?? plan.ModeOf(to.Name).DefaultRefPolicy;
+            if (policy == RefPolicy.Null && e.Required)
+            {
+                errors.Add($"{e.Table}.{e.Column} → {e.RefTable}: the column is NOT NULL, so its references cannot become NULL. " +
+                           $"Take the needed rows (refs: - {e.Table}.{e.Column} pull) or exclude {e.Table} as well.");
+                continue;
+            }
+            _edges.Add((e, policy));
+        }
+        if (errors.Count > 0) throw new TransferException(errors);
+        foreach (var t in m.Tables.Where(t => !IsFull(t) && t.CompanionOf == null && !HasId(t)))
+            if (_edges.Any(x => x.Edge.RefTable.Equals(t.Name, StringComparison.OrdinalIgnoreCase) && x.Policy == RefPolicy.Pull))
+                _warnings.Add($"{t.Name} has no Id column: rows referenced by the dump cannot be pulled.");
+
+        // 4. Kept Ids: own rows of top/where tables, then the pull closure.
+        await CloseAsync(m, plan, progress);
+        BuildPreview(m);
+        if (previewOnly || output == null) { m.Warnings.AddRange(_warnings); return m; }
+
+        // 5. Data: non-full tables, companions, then full tables (null references replaced on the way).
+        using (var w = new DumpArchiveWriter(output))
+        {
+            var order = m.Tables.Where(t => !IsFull(t) && t.CompanionOf == null)
+                .Concat(m.Tables.Where(t => t.CompanionOf != null))
+                .Concat(m.Tables.Where(t => IsFull(t) && t.CompanionOf == null)).ToList();
+            int i = 0;
+            foreach (var t in order)
+            {
+                i++;
+                var tw = Stopwatch.StartNew();
+                w.BeginTable(t);
+                var nullers = NullersOf(t);
+                await foreach (var page in ReadAsync(t))
+                    foreach (var row in page)
+                    {
+                        foreach (var (index, column, kept) in nullers)
+                            if (row[index] != null && Guid.TryParse(DbCatalog.Str(row[index]), out var g) && !kept.Contains(g))
+                            {
+                                row[index] = null;
+                                t.Nulled[column] = t.Nulled.TryGetValue(column, out var n) ? n + 1 : 1;
+                            }
+                        w.Write(row);
+                    }
+                w.EndTable();
+                if (t.Rows > 0 || !IsFull(t))
+                    progress($"[{i}/{order.Count}] {t.Name}: {t.Rows} rows{(IsFull(t) ? "" : $" ({t.Mode})")}, {tw.Elapsed.TotalSeconds:0.0} s");
+            }
+            m.Warnings.AddRange(_warnings);
+            w.Finish(m);
+        }
+        progress($"Dump written in {sw.Elapsed.TotalSeconds:0} s.");
+        return m;
+    }
+
+    private static bool IsFull(DumpTable t) => t.Mode == "full";
+    private static bool HasColumn(DumpTable t, string c) => t.Columns.Any(x => !x.Generated && x.Name.Equals(c, StringComparison.OrdinalIgnoreCase));
+    private static bool HasId(DumpTable t) => t.Columns.Any(x => x.Name.Equals("Id", StringComparison.OrdinalIgnoreCase) && x.BaseType == "uniqueidentifier");
+    private string Q(string n) => _sql.Q(n);
+    private static string Tbl(DumpTable t) => "[" + t.Schema.Replace("]", "]]") + "].[" + t.Name.Replace("]", "]]") + "]";
+
+    private HashSet<Guid> Kept(string table) =>
+        _kept.TryGetValue(table, out var s) ? s : _kept[table] = [];
+
+    private async Task CloseAsync(DumpManifest m, DumpPlan plan, Action<string> progress)
+    {
+        var frontier = new Dictionary<string, List<Guid>>(StringComparer.OrdinalIgnoreCase);
+        void AddIds(string table, IEnumerable<Guid> ids)
+        {
+            var set = Kept(table);
+            foreach (var id in ids)
+                if (set.Add(id))
+                {
+                    if (!frontier.TryGetValue(table, out var f)) frontier[table] = f = [];
+                    f.Add(id);
+                }
+        }
+
+        foreach (var t in m.Tables.Where(t => !IsFull(t) && t.CompanionOf == null))
+        {
+            Kept(t.Name);
+            var mode = plan.ModeOf(t.Name);
+            if (mode.Kind is not (DumpModeKind.Top or DumpModeKind.Where) || !HasId(t)) continue;
+            if (mode.Kind == DumpModeKind.Top && !HasColumn(t, mode.OrderColumn!))
+                throw new TransferException([$"{t.Name}: no column '{mode.OrderColumn}' to order the top rows by."]);
+            progress($"Choosing {t.Name} rows ({mode})...");
+            var sql = mode.Kind == DumpModeKind.Top
+                ? $"SELECT TOP ({mode.Top}) {Q("Id")} FROM {Tbl(t)} ORDER BY {Q(mode.OrderColumn!)} {(mode.Descending ? "DESC" : "ASC")}"
+                : $"SELECT {Q("Id")} FROM {Tbl(t)} WHERE ({mode.Where})";
+            var ids = (await _gate.QueryAsync(sql)).Rows.Select(r => Guid.Parse(DbCatalog.Str(r[0]))).ToList();
+            _ownRows[t.Name] = ids.Count;
+            AddIds(t.Name, ids);
+        }
+
+        // References from full tables: the distinct values, computed by the server.
+        // (Statistics can lag, so empty-looking tables are asked too; UNION of 50 references per query.)
+        foreach (var g in _edges.Where(x => x.Policy == RefPolicy.Pull && IsFull(_tables[x.Edge.Table]) && _tables[x.Edge.Table].CompanionOf == null
+                                            && HasId(_tables[x.Edge.RefTable]))
+                     .GroupBy(x => x.Edge.RefTable, StringComparer.OrdinalIgnoreCase))
+        {
+            var list = g.Select(x => x.Edge).ToList();
+            progress($"Collecting {g.Key} rows referenced by {list.Count} columns of full tables...");
+            for (int i = 0; i < list.Count; i += 50)
+            {
+                var sql = string.Join(" UNION ", list.Skip(i).Take(50).Select(e => $"SELECT {Q(e.Column)} FROM {Tbl(_tables[e.Table])} WHERE {Q(e.Column)} IS NOT NULL"));
+                var res = await _gate.QueryAsync(sql);
+                AddIds(g.Key, res.Rows.Select(r => Guid.Parse(DbCatalog.Str(r[0]))));
+            }
+        }
+
+        // References from views: what the view returns on the source is pulled (VwProcessLib.StartOptionsImageId → SysImage
+        // comes from a function with constant Ids, invisible to the graph). A view that fails is a warning.
+        foreach (var g in _viewEdges.Where(e => HasId(_tables[e.RefTable])).GroupBy(e => e.RefTable, StringComparer.OrdinalIgnoreCase))
+        {
+            progress($"Collecting {g.Key} rows referenced by {g.Count()} view columns...");
+            foreach (var e in g)
+            {
+                try
+                {
+                    var res = await _gate.QueryAsync($"SELECT DISTINCT {Q(e.Column)} FROM [dbo].{Q(e.Table)} WHERE {Q(e.Column)} IS NOT NULL");
+                    AddIds(g.Key, res.Rows.Select(r => Guid.Parse(DbCatalog.Str(r[0]))));
+                }
+                catch (GateException ex) { _warnings.Add($"View {e.Table}.{e.Column} → {e.RefTable}: not read ({ex.Message}); its rows may be missing."); }
+            }
+        }
+
+        // Closure: new rows of a non-full table (and of its companions) may reference other non-full tables.
+        var companions = m.Tables.Where(t => t.CompanionOf != null).ToLookup(t => t.CompanionOf!, StringComparer.OrdinalIgnoreCase);
+        for (int pass = 1; frontier.Count > 0; pass++)
+        {
+            if (pass > 100) throw new TransferException(["The reference closure did not settle after 100 passes."]);
+            var current = frontier;
+            frontier = new Dictionary<string, List<Guid>>(StringComparer.OrdinalIgnoreCase);
+            foreach (var (table, ids) in current)
+            {
+                var sources = new[] { (Table: _tables[table], KeyColumn: "Id") }
+                    .Concat(companions[table].Select(c => (Table: c, KeyColumn: "RecordId")));
+                foreach (var (src, key) in sources)
+                    foreach (var (e, _) in _edges.Where(x => x.Policy == RefPolicy.Pull && x.Edge.Table.Equals(src.Name, StringComparison.OrdinalIgnoreCase)))
+                    {
+                        if (!HasId(_tables[e.RefTable])) continue;
+                        var found = new List<Guid>();
+                        for (int i = 0; i < ids.Count; i += 1000)
+                        {
+                            var res = await _gate.QueryAsync(
+                                $"SELECT DISTINCT {Q(e.Column)} FROM {Tbl(src)} WHERE {Q(key)} IN ({SqlDialect.GuidList(ids.Skip(i).Take(1000))}) AND {Q(e.Column)} IS NOT NULL");
+                            found.AddRange(res.Rows.Select(r => Guid.Parse(DbCatalog.Str(r[0]))));
+                        }
+                        AddIds(e.RefTable, found);
+                    }
+            }
+        }
+    }
+
+    private void BuildPreview(DumpManifest m)
+    {
+        foreach (var t in m.Tables.Where(t => !IsFull(t)).OrderByDescending(t => t.SourceBytes))
+        {
+            var p = new DumpPreviewTable
+            {
+                Name = t.Name, Mode = t.Mode, SourceRows = t.SourceRows, SourceBytes = t.SourceBytes, CompanionOf = t.CompanionOf,
+                OwnRows = _ownRows.GetValueOrDefault(t.Name), KeptIds = _kept.TryGetValue(t.Name, out var k) ? k.Count : 0
+            };
+            foreach (var (e, policy) in _edges.Where(x => x.Edge.RefTable.Equals(t.Name, StringComparison.OrdinalIgnoreCase)))
+                p.Incoming.Add($"{e.Table}.{e.Column} {policy}");
+            foreach (var e in _viewEdges.Where(x => x.RefTable.Equals(t.Name, StringComparison.OrdinalIgnoreCase)))
+                p.Incoming.Add($"{e.Table}.{e.Column} pull(view)");
+            Preview.Add(p);
+        }
+    }
+
+    /// <summary>Columns of <paramref name="t"/> whose values must be in a kept set, else NULL (policy "null").</summary>
+    private List<(int Index, string Column, HashSet<Guid> Kept)> NullersOf(DumpTable t)
+    {
+        var cols = t.LoadColumns.Select(c => c.Name).ToList();
+        return _edges.Where(x => x.Policy == RefPolicy.Null && x.Edge.Table.Equals(t.Name, StringComparison.OrdinalIgnoreCase))
+            .Select(x => (cols.FindIndex(c => c.Equals(x.Edge.Column, StringComparison.OrdinalIgnoreCase)), x.Edge.Column, Kept(x.Edge.RefTable)))
+            .Where(x => x.Item1 >= 0).ToList();
+    }
+
+    /// <summary>Rows of a table in pages, by its mode.</summary>
+    private async IAsyncEnumerable<List<JsonArray>> ReadAsync(DumpTable t)
+    {
+        var cols = t.LoadColumns.Select(c => c.Name).ToList();
+        if (cols.Count == 0) yield break;
+        string select = $"SELECT {_sql.Cols(cols)} FROM {Tbl(t)}";
+
+        if (t.CompanionOf != null || !IsFull(t))
+        {
+            var ids = Kept(t.CompanionOf ?? t.Name).ToList();
+            var key = t.CompanionOf != null ? "RecordId" : "Id";
+            if (!HasId(t) && t.CompanionOf == null)
+            {
+                // No Id: only the mode itself (top/where) can choose rows.
+                var mode = DumpMode.Parse(t.Mode);
+                if (mode.Kind == DumpModeKind.Top)
+                    yield return (await _gate.QueryAsync($"SELECT TOP ({mode.Top}) {_sql.Cols(cols)} FROM {Tbl(t)} ORDER BY {Q(mode.OrderColumn!)} {(mode.Descending ? "DESC" : "ASC")}")).Rows;
+                else if (mode.Kind == DumpModeKind.Where)
+                    yield return (await _gate.QueryAsync($"{select} WHERE ({mode.Where})")).Rows;
+                yield break;
+            }
+            int batch = (int)Math.Max(1, Math.Min(1000, PageRows(t)));
+            for (int i = 0; i < ids.Count; i += batch)
+                yield return (await _gate.QueryAsync($"{select} WHERE {Q(key)} IN ({SqlDialect.GuidList(ids.Skip(i).Take(batch))})")).Rows;
+            yield break;
+        }
+
+        if (t.SourceRows == 0)
+        {
+            // Statistics can lag: one cheap check.
+            var probe = await _gate.QueryAsync($"SELECT TOP (1) 1 FROM {Tbl(t)}");
+            if (probe.Rows.Count == 0) yield break;
+        }
+        long page = PageRows(t);
+        if (_gate.CanStream)
+        {
+            // Direct connection: one query per table, rows streamed (no pages, no ORDER BY).
+            await foreach (var chunk in _gate.StreamAsync(select, (int)Math.Min(page, 5000))) yield return chunk;
+            yield break;
+        }
+        if (t.PrimaryKey.Count == 1 && t.PrimaryKey[0].Equals("Id", StringComparison.OrdinalIgnoreCase) && HasId(t))
+        {
+            int idIndex = cols.FindIndex(c => c.Equals("Id", StringComparison.OrdinalIgnoreCase));
+            Guid? after = null;
+            while (true)
+            {
+                var p = after == null ? null : new JsonObject { ["after"] = new JsonObject { ["type"] = "guid", ["value"] = after.Value.ToString() } };
+                var res = await _gate.QueryAsync($"SELECT TOP ({page}) {_sql.Cols(cols)} FROM {Tbl(t)}{(after == null ? "" : $" WHERE {Q("Id")} > @after")} ORDER BY {Q("Id")}", p);
+                if (res.Rows.Count > 0) yield return res.Rows;
+                if (res.Rows.Count < page) yield break;
+                after = Guid.Parse(DbCatalog.Str(res.Rows[^1][idIndex]));
+            }
+        }
+        if (t.PrimaryKey.Count > 0)
+        {
+            var order = string.Join(", ", t.PrimaryKey.Select(Q));
+            for (long offset = 0; ; offset += page)
+            {
+                var res = await _gate.QueryAsync($"{select} ORDER BY {order} OFFSET {offset} ROWS FETCH NEXT {page} ROWS ONLY");
+                if (res.Rows.Count > 0) yield return res.Rows;
+                if (res.Rows.Count < page) yield break;
+            }
+        }
+        if (t.SourceBytes > 64L * 1024 * 1024) _warnings.Add($"{t.Name}: no primary key, read in one query ({TableReport.FormatBytes(t.SourceBytes)}).");
+        yield return (await _gate.QueryAsync(select)).Rows;
+    }
+
+    private long PageRows(DumpTable t)
+    {
+        double avg = t.SourceRows > 0 ? (double)t.SourceBytes / t.SourceRows : 512;
+        return (long)Math.Max(1, Math.Min(settings.DumpPageRows, settings.DumpPageMb * 1024 * 1024 / Math.Max(avg, 1)));
+    }
+}

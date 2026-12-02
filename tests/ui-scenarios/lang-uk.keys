@@ -5,6 +5,7 @@ Down
 Down
 Down
 Down                  # (Table data)
+Down                  # (Database dump)
 Enter                 # Language
 wait:language choice
 Down
@@ -21,9 +22,11 @@ Down
 Down
 Down
 Down                  # (Дані таблиць)
+Down                  # (Database dump)
 Enter                 # Мова
 Down
 Enter                 # English
+Down
 Down
 Down
 Down

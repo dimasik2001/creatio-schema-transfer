@@ -310,7 +310,16 @@ public sealed partial class Exporter(CreatioClient client)
     }
 }
 
-public sealed class TransferException(IEnumerable<string> errors) : Exception(string.Join(Environment.NewLine, errors))
+public class TransferException(IEnumerable<string> errors) : Exception(string.Join(Environment.NewLine, errors))
 {
     public IReadOnlyList<string> Errors { get; } = errors.ToList();
+}
+
+/// <summary>
+/// The import would change locked target packages (InstallType ≠ 0) and was not allowed to unlock them
+/// (<see cref="ImportOptions.UnlockLockedPackages"/>). Nothing was changed.
+/// </summary>
+public sealed class LockedPackagesException(IReadOnlyList<string> packages, IEnumerable<string> errors) : TransferException(errors)
+{
+    public IReadOnlyList<string> Packages { get; } = packages;
 }

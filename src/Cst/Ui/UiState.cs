@@ -24,6 +24,9 @@ public sealed class UiState
     public List<string> RecentPlans { get; set; } = [];
     public List<string> RecentDataArchives { get; set; } = [];
     public List<string> RecentDataWorkDirs { get; set; } = [];
+    /// <summary>Database dump: saved dump plans and dump archives.</summary>
+    public List<string> RecentDumpPlans { get; set; } = [];
+    public List<string> RecentDumps { get; set; } = [];
 
     private static readonly JsonSerializerOptions Json = new()
     {

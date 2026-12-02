@@ -742,25 +742,10 @@ public sealed partial class ElementInstaller(CreatioClient client, int dbEngineT
         await RunTemporarySqlAsync(packageUId, r.Sql, bindingName);
     }
 
-    /// <summary>
-    /// Saves <paramref name="sql"/> as a temporary SQL script element in the package, executes it and deletes it.
-    /// The SQL designer already executes a script for the current engine when saving it (validation), so errors in the
-    /// script come back from the save.
-    /// </summary>
+    /// <summary>Saves <paramref name="sql"/> as a temporary SQL script element in the package, executes it and deletes it.</summary>
     private async Task RunTemporarySqlAsync(Guid packageUId, string sql, string label)
     {
-        var uId = Guid.NewGuid();
-        var name = "CstTmp_" + uId.ToString("N")[..12];
-        try
-        {
-            await client.SaveSqlScriptAsync(uId, name, packageUId, sql, SqlAfterPackage, dbEngineType, [], false);
-            await client.InstallSqlScriptsAsync([uId]);
-        }
-        finally
-        {
-            try { await client.DeleteWorkspaceItemAsync(uId, CreatioClient.WorkspaceSqlScript, name); }
-            catch (Exception ex) { Warnings.Add($"{label}: temporary SQL script {name} ({uId}) was not deleted: {ex.Message}"); }
-        }
+        if (await client.RunTemporarySqlAsync(packageUId, sql, dbEngineType) is { } notDeleted) Warnings.Add($"{label}: {notDeleted}");
     }
 
     private readonly Dictionary<string, PackageContent> _targetPackages = new(StringComparer.OrdinalIgnoreCase);

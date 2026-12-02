@@ -36,6 +36,10 @@ public sealed class AppSettings
     /// <summary>Thresholds of the table data transfer (db-tables, db-export, db-import).</summary>
     public Cst.Data.DataSettings DbData { get; set; } = new();
 
+    /// <summary>Named SQL Server connection strings for the database dump (direct source, restore target): name → connection string.
+    /// They hold passwords, like Environments: keep this file private.</summary>
+    public Dictionary<string, string> DbConnections { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+
     public static AppSettings Load(string? path)
     {
         path ??= Path.Combine(AppContext.BaseDirectory, "appsettings.json");
@@ -45,6 +49,7 @@ public sealed class AppSettings
         var result = settings ?? new AppSettings();
         result.Environments = new Dictionary<string, EnvironmentSettings>(result.Environments, StringComparer.OrdinalIgnoreCase);
         result.DbData ??= new Cst.Data.DataSettings();
+        result.DbConnections = new Dictionary<string, string>(result.DbConnections ?? [], StringComparer.OrdinalIgnoreCase);
         return result;
     }
 

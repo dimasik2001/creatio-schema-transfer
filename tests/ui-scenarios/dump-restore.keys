@@ -1,0 +1,33 @@
+# Restore of the newest dump (from dump-direct.keys, <settings folder>\dumps\) into an EMPTY database given by
+# CST_DUMP_CONNECTION: check (dry run), confirm, restore (~8 min on creatio-dev: 200 000 extended properties), result.
+# Needs: CST_DUMP_CONNECTION pointing at an existing empty database.
+wait:main menu
+Down
+Down
+Down
+Down                  # Database dump
+Enter
+wait:dump menu
+Down                  # Restore a dump
+Enter
+wait:dump list
+Enter                 # newest dump
+wait:dump summary + connection list (variable first)
+Enter                 # CST_DUMP_CONNECTION
+wait:check result + confirm
+text:y
+Enter
+wait:restore result
+Enter                 # any key
+wait:dump menu again
+Down
+Down                  # Back
+Enter
+wait:main menu again
+Down
+Down
+Down
+Down
+Down
+Down                  # Quit
+Enter

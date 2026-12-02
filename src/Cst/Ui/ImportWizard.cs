@@ -119,10 +119,12 @@ public sealed class ImportWizard(EnvPicker envs, UiState state, UiLog log, strin
             Path.GetFileNameWithoutExtension(archive) + "_import_" + DateTime.Now.ToString("yyyyMMdd_HHmmss"));
         var workDir = AnsiConsole.Prompt(L.Text(Markup.Escape(T("Work dir (backups, restore.json, log):"))).DefaultValue(defaultWorkDir)).Trim().Trim('"');
         var allowUpward = false; // set after the user agrees to install pages with upward template references
+        var unlock = false; // set after the user agrees to unlock locked target packages for the install
         ImportOptions Options(bool dry) => new()
         {
             DryRun = dry, NoCompile = chosen.Contains(optNoCompile), FullRebuild = chosen.Contains(optRebuild),
             DataDesigner = chosen.Contains(optDesigner), WorkDir = workDir, AllowUpwardClientRefs = allowUpward,
+            UnlockLockedPackages = unlock,
             // Conflicts were resolved above; one left now means the target changed meanwhile: stop safely.
             ResolveBindingConflict = c =>
             {
@@ -139,6 +141,21 @@ public sealed class ImportWizard(EnvPicker envs, UiState state, UiLog log, strin
         ImportResult dry;
         log.InfoWritten += Collect;
         try { dry = await Progress.RunAsync(log, T("Checking the target (dry run)..."), () => new Importer(target.Client).ImportAsync(archive, Options(true))); }
+        catch (LockedPackagesException ex)
+        {
+            // Locked target packages (installed from repository or locked): the user may unlock them for the install.
+            AnsiConsole.MarkupLine($"[yellow]{Markup.Escape(T("These target packages are locked:"))}[/]");
+            foreach (var p in ex.Packages) AnsiConsole.MarkupLine($"  [yellow]•[/] {Markup.Escape(p)}");
+            AnsiConsole.MarkupLine(Markup.Escape(T("cst can unlock them for the install and lock them again afterwards (also if the import fails).")));
+            if (!UiInput.Confirm(T("Unlock them for the install?"), false))
+            {
+                AnsiConsole.MarkupLine($"[red]{Markup.Escape(T("Nothing was installed."))}[/]");
+                UiInput.Pause();
+                return Next.Done;
+            }
+            unlock = true;
+            goto dryRun;
+        }
         catch (TransferException ex)
         {
             foreach (var e in ex.Errors) AnsiConsole.MarkupLine($"[red]{Markup.Escape(e)}[/]");

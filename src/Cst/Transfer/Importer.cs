@@ -28,6 +28,12 @@ public sealed class ImportOptions
     /// Freedom templates that the base packages of that version lack. Off: these references stop the import (exit 3).
     /// </summary>
     public bool AllowUpwardClientRefs { get; init; }
+    /// <summary>
+    /// Target packages that are locked (SysPackage.InstallType ≠ 0: installed from repository or locked with
+    /// clio lock-package) are unlocked right before the elements are installed and locked again afterwards, also
+    /// when the import fails. Off: such packages stop the import (exit 2, <see cref="LockedPackagesException"/>).
+    /// </summary>
+    public bool UnlockLockedPackages { get; init; }
 }
 
 /// <summary>Stage names reported through <see cref="Log.Stage"/> during an import, in order.</summary>
@@ -57,6 +63,8 @@ public sealed class ImportResult
     public Dictionary<string, string> Placement { get; } = [];
     /// <summary>True when compilation failed and the steps after it (AfterPackage SQL, data) were not run.</summary>
     public bool StoppedAfterCompile { get; set; }
+    /// <summary>Locked target packages the import unlocks for the install (dry run: would unlock) and locks again.</summary>
+    public List<string> UnlockedPackages { get; } = [];
 }
 
 /// <summary>
@@ -160,6 +168,17 @@ public sealed class Importer(CreatioClient client)
         var targets = new Dictionary<string, TargetPackage>(StringComparer.OrdinalIgnoreCase);
         var absentPackages = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
         var itemTarget = new Dictionary<Guid, TargetPackage>();
+        var locked = new Dictionary<string, PackageInfo>(StringComparer.OrdinalIgnoreCase); // locked target packages
+        // Creatio's designers and ImportWorkspaceItem refuse a "foreign" package: Maintainer other than the
+        // "Maintainer" system setting, or InstallType other than 0 (PackageDBProvider.GetIsPackageForeign).
+        string? maintainer = null;
+        try { maintainer = await PackageLock.GetCurrentMaintainerAsync(client); }
+        catch (CreatioException ex) { result.Warnings.Add($"The Maintainer system setting could not be read ({ex.Message}); only InstallType is checked for locked packages."); }
+        bool Writable(PackageInfo p) => p.Id == Guid.Empty /* created by this import's zip install */
+            || (maintainer == null ? p.IsEditable : PackageLock.IsWritable(p, maintainer));
+        string Why(PackageInfo p) => p.InstallType != 0
+            ? $"locked (InstallType {p.InstallType}: installed from repository or locked)"
+            : $"of another maintainer ({p.Maintainer}; this stand's Maintainer setting is {maintainer}), so Creatio treats it as a third-party package";
         foreach (var item in manifest.Items)
         {
             var existingEl = onTarget.GetValueOrDefault(item.UId)?.FirstOrDefault(e => e.Kind == item.Kind);
@@ -167,10 +186,14 @@ public sealed class Importer(CreatioClient client)
             if (existingEl != null)
             {
                 var pkg = pkgById[existingEl.PackageId];
-                if (!pkg.IsEditable)
+                if (!Writable(pkg))
                 {
-                    errors.Add($"{item.Name} already exists on the target in package {pkg.Name}, which cannot be changed (installed from repository).");
-                    continue;
+                    locked[pkg.Name] = pkg;
+                    if (!options.UnlockLockedPackages)
+                    {
+                        errors.Add($"{item.Name} already exists on the target in package {pkg.Name}, which is {Why(pkg)}.");
+                        continue;
+                    }
                 }
                 if (!pkg.Name.Equals(item.TargetPackage, StringComparison.OrdinalIgnoreCase))
                     result.Notes.Add($"{item.Name} already exists in {pkg.Name} on the target; it is updated there instead of {item.TargetPackage}.");
@@ -188,16 +211,30 @@ public sealed class Importer(CreatioClient client)
                 }
                 targets[targetName] = target = new TargetPackage { Name = p.Name, Existing = p };
             }
-            if (!target.Existing.IsEditable)
+            if (!Writable(target.Existing))
             {
-                errors.Add($"Target package {target.Name} cannot be changed (installed from repository).");
-                continue;
+                var first = locked.TryAdd(target.Name, target.Existing);
+                if (!options.UnlockLockedPackages)
+                {
+                    if (first) errors.Add($"Target package {target.Name} is {Why(target.Existing)}.");
+                    continue;
+                }
             }
             target.Items.Add(item);
             itemTarget[item.UId] = target;
             result.Placement[item.Kind == ItemKind.Schema ? item.Name : $"{item.Name} [{item.Kind}]"] = target.Name;
         }
-        if (errors.Count > 0) throw new TransferException(errors);
+        if (errors.Count > 0)
+        {
+            if (locked.Count > 0)
+                throw new LockedPackagesException(locked.Keys.OrderBy(n => n, StringComparer.OrdinalIgnoreCase).ToList(), errors.Append(
+                    $"Nothing was changed. Run the import with --unlock to unlock {string.Join(", ", locked.Keys)} for the install and lock "
+                    + "it again afterwards, or unlock it yourself (cst pkg-unlock)."));
+            throw new TransferException(errors);
+        }
+        // Locked packages that will really receive elements (an item may have gone elsewhere).
+        var toUnlock = locked.Values.Where(p => targets.ContainsKey(p.Name)).OrderBy(p => p.Name, StringComparer.OrdinalIgnoreCase).ToList();
+        result.UnlockedPackages.AddRange(toUnlock.Select(p => p.Name));
         foreach (var (name, items) in absentPackages)
             missing.Add($"Package **{name}** does not exist on the target — needed for {string.Join(", ", items)}. Install it first.");
 
@@ -331,6 +368,7 @@ public sealed class Importer(CreatioClient client)
         if (options.DryRun)
         {
             Log.Info($"Dry run (target DB engine {DbEngineName(dbEngine)}). Planned steps:");
+            foreach (var p in toUnlock) Log.Info($"  unlock package {p.Name} (InstallType {p.InstallType}, Maintainer {p.Maintainer} → writable) for the install, lock it again afterwards");
             foreach (var w in whole)
             {
                 var state = pkgByName.TryGetValue(w.Name, out var ex) ? $"replaces the target package (version {ex.Version} → {w.Version})" : "new package";
@@ -356,11 +394,50 @@ public sealed class Importer(CreatioClient client)
             ["targetUrl"] = client.Url, ["createdUtc"] = DateTime.UtcNow,
             ["schemaBackups"] = new JsonArray(), ["createdSchemas"] = new JsonArray(),
             ["sqlBackups"] = new JsonArray(), ["dataBackups"] = new JsonArray(), ["fileBackups"] = new JsonArray(),
-            ["wholeBackups"] = new JsonArray()
+            ["wholeBackups"] = new JsonArray(),
+            // Locked packages unlocked for this import (and locked again): restore unlocks them for its own writes.
+            ["unlockedPackages"] = new JsonArray(toUnlock.Select(p => (JsonNode)new JsonObject { ["name"] = p.Name, ["installType"] = p.InstallType, ["maintainer"] = p.Maintainer }).ToArray())
         };
         var restorePath = Path.Combine(options.WorkDir, "restore.json");
         async Task SaveRestore() => await Io.WriteAllTextAsync(restorePath, restore.ToJsonString(Manifest.Json));
+        await SaveRestore();
 
+        var unlocked = new List<LockChange>();
+        try
+        {
+            if (toUnlock.Count > 0)
+            {
+                try { unlocked = (await new PackageLock(client).UnlockAsync(toUnlock.Select(p => p.Name))).Where(c => c.Changed).ToList(); }
+                catch (Exception ex) when (ex is CreatioException or ArgumentException)
+                {
+                    throw new InstallException($"Could not unlock {string.Join(", ", toUnlock.Select(p => p.Name))}: {ex.Message}. Nothing was installed.");
+                }
+            }
+            await InstallAsync();
+        }
+        finally
+        {
+            // Lock again whatever was unlocked, also after a failure. A failure here must not hide the import's own error.
+            if (unlocked.Count > 0)
+            {
+                try
+                {
+                    await new PackageLock(client).LockAsync(unlocked.Select(c => c.Name));
+                    result.Notes.Add($"Package(s) {string.Join(", ", unlocked.Select(c => c.Name))} were unlocked for the install and are locked again.");
+                }
+                catch (Exception ex) when (ex is CreatioException or ArgumentException or HttpRequestException)
+                {
+                    var msg = $"Package(s) {string.Join(", ", unlocked.Select(c => c.Name))} were unlocked for the install and could NOT be locked again: {ex.Message}. Lock them with: cst pkg-lock --env <target> --packages \"{string.Join(",", unlocked.Select(c => c.Name))}\"";
+                    result.Warnings.Add(msg);
+                    Log.Warn(msg);
+                }
+            }
+        }
+        await SaveRestore();
+        return result;
+
+        async Task InstallAsync()
+        {
         try
         {
             // Whole packages first (single elements may reference them), as Creatio installs a package zip.
@@ -507,7 +584,7 @@ public sealed class Importer(CreatioClient client)
                 if (result.CompileErrors.Count > 0 && (data.Count > 0 || sqlScripts.Any(s => s.InstallType != ElementInstaller.SqlBeforePackage)))
                 {
                     result.StoppedAfterCompile = true;
-                    return result;
+                    return;
                 }
             }
 
@@ -616,8 +693,7 @@ public sealed class Importer(CreatioClient client)
         {
             result.Warnings.AddRange(installer.Warnings);
         }
-        await SaveRestore();
-        return result;
+        }
     }
 
     /// <summary>

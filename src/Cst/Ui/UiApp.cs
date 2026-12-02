@@ -83,7 +83,7 @@ public sealed class UiApp
             Console.WriteLine(F("An import was running; its backups and restore.json are in {0} (main menu → Restore).", Path.GetDirectoryName(logFile)));
     }
 
-    private const string Export = "Export", Import = "Import", Restore = "Restore", Data = "Data", Language = "Language", Quit = "Quit";
+    private const string Export = "Export", Import = "Import", Restore = "Restore", Data = "Data", Dump = "Dump", Language = "Language", Quit = "Quit";
 
     private async Task<int> MainLoopAsync()
     {
@@ -91,7 +91,7 @@ public sealed class UiApp
         {
             AnsiConsole.Clear();
             Title();
-            var col = NameColumn(T("Export"), T("Import"), T("Restore"), T("Table data"), T("Language"));
+            var col = NameColumn(T("Export"), T("Import"), T("Restore"), T("Table data"), T("Database dump"), T("Language"));
             var choice = AnsiConsole.Prompt(Select<string>()
                 .Title(T("What do you want to do?"))
                 .UseConverter(c => c switch
@@ -100,10 +100,11 @@ public sealed class UiApp
                     Import => MenuLine(T("Import"), T("install an archive or a list into a stand"), col),
                     Restore => MenuLine(T("Restore"), T("roll a stand back from an import's backup"), col),
                     Data => MenuLine(T("Table data"), T("rows of tables between stands (through CstGate)"), col),
+                    Dump => MenuLine(T("Database dump"), T("a whole database into an empty one, big tables left out"), col),
                     Language => MenuLine(T("Language"), L.Language == UiLanguage.Ukrainian ? "Українська · English" : "English · Українська", col),
                     _ => Markup.Escape(T("Quit"))
                 })
-                .AddChoices(Export, Import, Restore, Data, Language, Quit));
+                .AddChoices(Export, Import, Restore, Data, Dump, Language, Quit));
             try
             {
                 switch (choice)
@@ -112,6 +113,7 @@ public sealed class UiApp
                     case Import: await ImportAsync(); break;
                     case Restore: await RestoreAsync(); break;
                     case Data: await new DataFlows(_envs, _state, _log, BaseDir, _settings.DbData).RunAsync(); break;
+                    case Dump: await new DumpFlows(_envs, _state, _log, BaseDir, _settings).RunAsync(); break;
                     case Language: ChooseLanguage(); break;
                     default:
                         SaveState();

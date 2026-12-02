@@ -7,7 +7,8 @@
     <Nullable>enable</Nullable>
     <AssemblyName>cst</AssemblyName>
     <RootNamespace>Cst</RootNamespace>
-    <InvariantGlobalization>true</InvariantGlobalization>
+    <!-- Off: Microsoft.Data.SqlClient (db-dump-restore) throws in invariant mode; Program.cs sets the invariant culture instead. -->
+    <InvariantGlobalization>false</InvariantGlobalization>
     <Version>0.1.0</Version>
   </PropertyGroup>
 
@@ -16,6 +17,8 @@
     <SelfContained>true</SelfContained>
     <PublishSingleFile>true</PublishSingleFile>
     <EnableCompressionInSingleFile>true</EnableCompressionInSingleFile>
+    <!-- Microsoft.Data.SqlClient.SNI.dll (native) goes inside the exe too: cst stays one file. -->
+    <IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>
     <DebugType>embedded</DebugType>
   </PropertyGroup>
 
@@ -26,6 +29,8 @@
   <ItemGroup>
     <!-- Console UI (cst without arguments in an interactive console). -->
     <PackageReference Include="Spectre.Console" Version="0.49.1" />
+    <!-- db-dump-restore writes an empty SQL Server database directly (net48 uses System.Data.SqlClient). -->
+    <PackageReference Include="Microsoft.Data.SqlClient" Version="7.1.2" />
   </ItemGroup>
 
   <!-- CstGate (SQL gateway package for the table data transfer) is built and embedded here. -->
