@@ -20,13 +20,17 @@ static partial class Cli
           cst export  --env <src> (--config <list.txt> | --schemas "Pkg->Target:A,B;Pkg2:C") --out <transfer.zip>
                       [--load-to-db [--allow-delete]]
           cst import  --env <dst> --archive <transfer.zip> [--dry-run] [--no-compile] [--rebuild] [--data-designer]
-                      [--work-dir <dir>] [--allow-upward-client-refs] [--unlock]
+                      [--work-dir <dir>] [--allow-upward-client-refs] [--allow-missing-package-deps] [--unlock]
                       --unlock: target packages that are locked (installed from repository or locked with
                       clio lock-package / cst pkg-lock) are unlocked for the install and locked again afterwards,
                       also when the import fails. Without it such packages stop the import (exit 2), nothing changed.
                       --allow-upward-client-refs: install pages whose template/parent lives only in a package ABOVE
                       their target package (cannot be fixed with a dependency, it would be a cycle); a warning instead
                       of exit 3. Use it when the target stand is built that way (e.g. a theme package ships templates).
+                      --allow-missing-package-deps: install elements whose target package does not depend on a package
+                      they reference, when the referenced elements exist on the target and both packages compile into
+                      Terrasoft.Configuration (they work at run time); a warning instead of exit 3. Missing packages,
+                      missing schemas and references into a separate assembly still stop the import.
           cst inspect --archive <transfer.zip>
           cst restore --env <dst> --backup <work-dir> [--no-compile]
                       (packages the import unlocked with --unlock are unlocked for the restore and locked again)
@@ -301,7 +305,8 @@ static partial class Cli
         {
             DryRun = a.Flag("dry-run"), NoCompile = a.Flag("no-compile"), FullRebuild = a.Flag("rebuild"),
             DataDesigner = a.Flag("data-designer"), WorkDir = workDir,
-            AllowUpwardClientRefs = a.Flag("allow-upward-client-refs"), UnlockLockedPackages = a.Flag("unlock")
+            AllowUpwardClientRefs = a.Flag("allow-upward-client-refs"), UnlockLockedPackages = a.Flag("unlock"),
+            AllowMissingPackageDependencies = a.Flag("allow-missing-package-deps")
         };
         ImportResult r;
         try { r = await new Importer(client).ImportAsync(archive, options); }
@@ -322,6 +327,8 @@ static partial class Cli
             foreach (var m in r.MissingDependencies) Console.WriteLine("  - " + m.Replace("**", ""));
             if (r.OnlyUpwardClientRefsMissing)
                 Console.WriteLine("Only upward client-schema references are missing: add --allow-upward-client-refs to install them with a warning.");
+            else if (r.OnlyPackageDependencyGapsMissing)
+                Console.WriteLine("Only package dependencies are missing (the referenced elements exist on the target): add --allow-missing-package-deps to install with a warning.");
             return code;
         }
         foreach (var (name, pkg) in r.Placement) Console.WriteLine($"  {name} → {pkg}");
@@ -890,7 +897,7 @@ sealed class Args
 {
     private readonly Dictionary<string, string?> _values = new(StringComparer.OrdinalIgnoreCase);
     private static readonly HashSet<string> Flags = new(StringComparer.OrdinalIgnoreCase) { "json", "verbose", "dry-run", "no-compile", "rebuild", "data-designer", "fix", "load-to-db", "allow-delete",
-        "execute", "rollback", "no-restart", "force", "stats", "allow-upward-client-refs", "unlock", "preview" };
+        "execute", "rollback", "no-restart", "force", "stats", "allow-upward-client-refs", "allow-missing-package-deps", "unlock", "preview" };
 
     public static Args Parse(IEnumerable<string> argv)
     {

@@ -241,6 +241,11 @@ public static partial class L
         ["A dependency cannot be added (it would be a cycle). Creatio loads all pages at run time, so they work if the target stand is built this way (for example, a theme package ships Freedom templates); the page designer of the target package may not offer that package's elements."] =
             "Залежність додати не можна (вийде цикл). Creatio під час роботи завантажує всі сторінки, тож вони працюватимуть, якщо стенд так влаштований (наприклад, тематичний пакет постачає шаблони Freedom UI); дизайнер сторінок цільового пакета може не показувати елементи того пакета.",
         ["Install these pages anyway (with a warning)?"] = "Усе одно встановити ці сторінки (з попередженням)?",
+        ["Target packages on {0} do not depend on packages their elements reference:"] =
+            "Цільові пакети на {0} не залежать від пакетів, на які посилаються їхні елементи:",
+        ["The referenced elements already exist on the target and both packages compile into Terrasoft.Configuration, so the elements work without the dependency. The designers of the target package will not offer the other package's elements, and a package exported from this stand keeps the gap; adding the dependency is cleaner."] =
+            "Елементи, на які є посилання, уже є на цільовому стенді, і обидва пакети компілюються в Terrasoft.Configuration, тож усе працюватиме й без залежності. Дизайнери цільового пакета не показуватимуть елементи іншого пакета, а пакет, вивантажений з цього стенда, так і залишиться без залежності; чистіше її додати.",
+        ["Install without these dependencies (with a warning)?"] = "Встановити без цих залежностей (з попередженням)?",
         ["Report: {0}"] = "Звіт: {0}",
         ["Plan"] = "План",
         ["Install into {0}?"] = "Встановити на {0}?",

@@ -120,11 +120,12 @@ public sealed class ImportWizard(EnvPicker envs, UiState state, UiLog log, strin
         var workDir = AnsiConsole.Prompt(L.Text(Markup.Escape(T("Work dir (backups, restore.json, log):"))).DefaultValue(defaultWorkDir)).Trim().Trim('"');
         var allowUpward = false; // set after the user agrees to install pages with upward template references
         var unlock = false; // set after the user agrees to unlock locked target packages for the install
+        var allowDeps = false; // set after the user agrees to install without missing package dependencies
         ImportOptions Options(bool dry) => new()
         {
             DryRun = dry, NoCompile = chosen.Contains(optNoCompile), FullRebuild = chosen.Contains(optRebuild),
             DataDesigner = chosen.Contains(optDesigner), WorkDir = workDir, AllowUpwardClientRefs = allowUpward,
-            UnlockLockedPackages = unlock,
+            UnlockLockedPackages = unlock, AllowMissingPackageDependencies = allowDeps,
             // Conflicts were resolved above; one left now means the target changed meanwhile: stop safely.
             ResolveBindingConflict = c =>
             {
@@ -173,6 +174,17 @@ public sealed class ImportWizard(EnvPicker envs, UiState state, UiLog log, strin
             AnsiConsole.MarkupLine(Markup.Escape(T("A dependency cannot be added (it would be a cycle). Creatio loads all pages at run time, so they work if the target stand is built this way (for example, a theme package ships Freedom templates); the page designer of the target package may not offer that package's elements.")));
             if (!UiInput.Confirm(T("Install these pages anyway (with a warning)?"), false)) return Next.Done;
             allowUpward = true;
+            goto dryRun;
+        }
+        if (dry.OnlyPackageDependencyGapsMissing)
+        {
+            // The target packages lack a dependency, but the referenced elements are on the target and both packages
+            // compile into Terrasoft.Configuration: the elements work without it. The user decides.
+            AnsiConsole.MarkupLine($"[yellow]{Markup.Escape(F("Target packages on {0} do not depend on packages their elements reference:", target.Name))}[/]");
+            foreach (var g in dry.PackageDependencyGaps) AnsiConsole.MarkupLine($"  [yellow]•[/] {Markup.Escape(g)}");
+            AnsiConsole.MarkupLine(Markup.Escape(T("The referenced elements already exist on the target and both packages compile into Terrasoft.Configuration, so the elements work without the dependency. The designers of the target package will not offer the other package's elements, and a package exported from this stand keeps the gap; adding the dependency is cleaner.")));
+            if (!UiInput.Confirm(T("Install without these dependencies (with a warning)?"), false)) return Next.Done;
+            allowDeps = true;
             goto dryRun;
         }
         if (dry.MissingDependencies.Count > 0)

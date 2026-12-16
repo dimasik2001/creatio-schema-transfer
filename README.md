@@ -63,6 +63,15 @@ Files in a `bin` folder or `*.config` take effect after the Creatio application 
   - CLI: `import --allow-upward-client-refs` installs them with a warning. Without it the import stops with exit 3,
     and the output suggests the flag when these are the only missing items.
   - Console UI: after the dry run it lists them and asks (default No).
+- A missing package **dependency** (the target package does not depend on the package of an element it references)
+  can be skipped when the referenced element already exists on the target and both packages compile into
+  Terrasoft.Configuration (`SysPackage.Type` 0). Such references resolve at run time and compile together, as
+  process references do; only the designers of the target package do not offer the other package's elements, and a
+  package exported from that stand keeps the gap. Missing packages, missing schemas and references into a package
+  that compiles into a separate assembly still stop the import.
+  - CLI: `import --allow-missing-package-deps` installs them with a warning. Without it the import stops with exit 3,
+    and the output suggests the flag when these are the only missing items.
+  - Console UI: after the dry run it lists them and asks (default No).
 - Locked target packages stop the import before anything is changed (exit 2). Creatio's designers and
   ImportWorkspaceItem refuse a "third-party" package: `Maintainer` other than the `Maintainer` system setting, or
   `InstallType` other than 0 (installed from repository, or locked with `clio lock-package` / `cst pkg-lock`).

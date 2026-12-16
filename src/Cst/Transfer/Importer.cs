@@ -29,6 +29,15 @@ public sealed class ImportOptions
     /// </summary>
     public bool AllowUpwardClientRefs { get; init; }
     /// <summary>
+    /// Install elements whose target package does not depend on a package they reference, when the referenced
+    /// elements already exist on the target and both packages compile into Terrasoft.Configuration (no separate
+    /// assembly). Creatio resolves such references at run time and compiles them together (the same reason process
+    /// references are allowed); only the designers of the target package do not offer the other package's elements,
+    /// and a package exported from the target carries the gap. Off: these references stop the import (exit 3).
+    /// Missing packages, missing schemas and references into a separate assembly still stop it.
+    /// </summary>
+    public bool AllowMissingPackageDependencies { get; init; }
+    /// <summary>
     /// Target packages that are locked (SysPackage.InstallType ≠ 0: installed from repository or locked with
     /// clio lock-package) are unlocked right before the elements are installed and locked again afterwards, also
     /// when the import fails. Off: such packages stop the import (exit 2, <see cref="LockedPackagesException"/>).
@@ -57,6 +66,14 @@ public sealed class ImportResult
     public List<string> UpwardClientRefs { get; } = [];
     /// <summary>True when every missing dependency is an upward client-schema reference (allowed by the option).</summary>
     public bool OnlyUpwardClientRefsMissing { get; set; }
+    /// <summary>
+    /// References to a package outside the target package's dependencies that
+    /// <see cref="ImportOptions.AllowMissingPackageDependencies"/> may skip (both packages compile into
+    /// Terrasoft.Configuration). Each entry: "Package → OtherPackage: Element → Referenced".
+    /// </summary>
+    public List<string> PackageDependencyGaps { get; } = [];
+    /// <summary>True when every missing dependency is such a skippable package dependency.</summary>
+    public bool OnlyPackageDependencyGapsMissing { get; set; }
     public List<string> CompileErrors { get; } = [];
     public string? MissingReportPath { get; set; }
     public string WorkDir { get; set; } = "";
@@ -278,6 +295,7 @@ public sealed class Importer(CreatioClient client)
             return seen;
         }
         var upwardOnlyEntries = 0; // missing entries whose only reason is an upward client-schema reference
+        var gapEntries = 0; // missing entries that --allow-missing-package-deps would skip
         foreach (var t in targets.Values)
         {
             var closure = Closure(t.Name);
@@ -315,6 +333,22 @@ public sealed class Importer(CreatioClient client)
                     soft = [];
                 }
                 if (hard.Count + soft.Count == 0) continue;
+                // Both packages compile into Terrasoft.Configuration: the referenced elements exist on the target and
+                // resolve at run time, so the user may install without the dependency.
+                if (separate.Count == 0)
+                {
+                    var refs = hard.Concat(soft).ToList();
+                    foreach (var x in refs) result.PackageDependencyGaps.Add($"{t.Name} → {r}: {x}");
+                    if (options.AllowMissingPackageDependencies)
+                    {
+                        result.Warnings.Add($"Package {t.Name} does not depend on {r}, but its elements reference {r}; installed because missing " +
+                            "package dependencies are allowed (--allow-missing-package-deps). Both packages compile into Terrasoft.Configuration, " +
+                            $"so this works at run time; the designers of {t.Name} do not offer {r}'s elements, and a package exported from " +
+                            $"this stand carries the gap. Add the dependency when you can:" + string.Concat(refs.Select(x => "\n    - " + x)));
+                        continue;
+                    }
+                    gapEntries++;
+                }
                 var cycle = Closure(r).Contains(t.Name)
                     ? $" {r} already depends on {t.Name}, so adding this dependency would make a cycle: move the referencing element(s) to a package above {r}, or the referenced one(s) below {t.Name}."
                     : " Add the dependency on the target, or move the referencing element(s) to a package that already depends on it.";
@@ -330,6 +364,13 @@ public sealed class Importer(CreatioClient client)
             // Would the import go on if upward client references were allowed? (the UI asks, the CLI suggests the flag)
             result.OnlyUpwardClientRefsMissing = !options.AllowUpwardClientRefs && upwardOnlyEntries > 0
                 && missing.Count == upwardOnlyEntries;
+            // ...or if missing package dependencies were allowed? (the UI asks, the CLI suggests the flag)
+            result.OnlyPackageDependencyGapsMissing = !options.AllowMissingPackageDependencies && gapEntries > 0
+                && missing.Count == gapEntries;
+            if (gapEntries > 0)
+                missing.Add("The package dependencies listed above are missing, but the referenced elements exist on the target and both packages " +
+                    "compile into Terrasoft.Configuration, so the elements would work without them. To install anyway, run the import again with " +
+                    "--allow-missing-package-deps (the console UI asks); it is then a warning. Adding the dependency on the target is cleaner.");
             if (result.UpwardClientRefs.Count > 0 && !options.AllowUpwardClientRefs)
                 missing.Add("The client schemas (pages) listed above reference templates/parents that live only in a package ABOVE their target package. " +
                     "If that is how the target stand is built (e.g. a theme package ships Freedom templates), run the import again with " +

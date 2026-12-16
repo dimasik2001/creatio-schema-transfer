@@ -1,0 +1,36 @@
+# Import wizard where the only problem is a missing package dependency (the referenced entity exists on the target and
+# both packages compile into Terrasoft.Configuration): answers Yes to "Unlock them for the install?" and to
+# "Install without these dependencies (with a warning)?", sees the dry-run plan with the warning, then declines the
+# installation (nothing is written, the package stays locked).
+# Needs: a settings folder whose only stand is the target, archives\ with an archive (newest) holding a data binding of
+# an entity from a package that the (locked, compiled into Terrasoft.Configuration) target package does not depend on.
+# Verified 2026-12-16 on the bank stand: binding of ELKnowledgeBaseSubType (ELBase) into BankSpecification.
+wait:main menu
+Down                  # Import
+Enter
+wait:target stand
+Enter                 # the only stand
+wait:archive list
+Enter                 # newest archive
+wait:preview
+Enter                 # Continue
+wait:data binding check
+wait:options
+Enter                 # no options
+Enter                 # default work dir
+wait:locked packages question
+Y
+Enter                 # unlock for the install
+wait:missing package dependency question
+Y
+Enter                 # install without the dependency
+wait:dry run plan with the warning
+Enter                 # "Install into ...?" -> default No
+wait:main menu again
+Down
+Down
+Down
+Down
+Down
+Down                  # Quit
+Enter
