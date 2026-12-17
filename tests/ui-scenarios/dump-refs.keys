@@ -1,0 +1,53 @@
+# Dump table list: "who references it" levels. Direct connection (CST_DUMP_SOURCE_CONNECTION). Filter SysImage, open who
+# references it, change the mode of the first referencing table, go one level deeper, then back twice: the main list must
+# show the filter "SysImage" again with the cursor on SysImage. Nothing is dumped.
+wait:main menu
+Down
+Down
+Down
+Down                  # Database dump
+Enter
+wait:dump menu
+Enter                 # Dump a database
+wait:read the source how
+Down                  # Direct connection
+Enter
+wait:connection list (variable first)
+Enter                 # CST_DUMP_SOURCE_CONNECTION
+wait:what to leave out
+Enter                 # Select
+wait:table browser
+text:SysImage
+wait:filtered: SysImage first
+Enter                 # who references SysImage
+wait:level 1: tables that reference SysImage
+Space                 # first one: full -> needed
+wait:mode changed, cursor moved down
+Enter                 # who references the second one
+wait:level 2
+Backspace
+wait:back on level 1, cursor on the table opened
+Backspace
+wait:back on the main list: filter SysImage, cursor on SysImage
+Escape                # clear the filter
+F2
+wait:summary
+Down
+Down
+Down
+Down
+Down
+Down                  # Main menu
+Enter
+wait:dump menu again
+Down
+Down                  # Back
+Enter
+wait:main menu again
+Down
+Down
+Down
+Down
+Down
+Down                  # Quit
+Enter

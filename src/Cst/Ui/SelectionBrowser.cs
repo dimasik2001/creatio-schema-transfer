@@ -55,6 +55,9 @@ public sealed class SelectionBrowser(string standHeader, IReadOnlyList<IBrowserS
     private int _cursor, _top;
     private string? _status;
     private string? _restoreId;
+    /// <summary>Filter and scroll of the levels above the current one: going up gives them back, so the user returns to
+    /// exactly the list (and the row) they left — e.g. a dump table they opened "who references it" on.</summary>
+    private readonly Stack<(string Filter, int Cursor, int Top)> _levels = new();
 
     public async Task<BrowserResult> RunAsync()
     {
@@ -70,7 +73,7 @@ public sealed class SelectionBrowser(string standHeader, IReadOnlyList<IBrowserS
                 {
                     _status = T("Cannot load:") + " " + ex.Message;
                     all = [];
-                    if (source.CanGoUp) { _restoreId = source.Up(); Draw(source, all); WaitKey(); continue; }
+                    if (source.CanGoUp) { _restoreId = source.Up(); BackLevel(); Draw(source, all); WaitKey(); continue; }
                 }
                 if (_status == T("Loading...")) _status = null;
                 var items = Filter(all);
@@ -96,20 +99,21 @@ public sealed class SelectionBrowser(string standHeader, IReadOnlyList<IBrowserS
                     case ConsoleKey.Home: _cursor = 0; break;
                     case ConsoleKey.End: _cursor = items.Count - 1; break;
                     case ConsoleKey.Enter or ConsoleKey.RightArrow when current != null && current.IsContainer:
+                        _levels.Push((_filter, _cursor, _top));
                         source.Enter(current); ResetLevel(); break;
                     case ConsoleKey.Enter when current != null:
                         await ToggleAsync(source, current, items); break;
                     case ConsoleKey.LeftArrow when source.CanGoUp:
-                        _restoreId = source.Up(); ResetLevel(); break;
+                        _restoreId = source.Up(); BackLevel(); break;
                     case ConsoleKey.Backspace when _filter.Length > 0:
                         _filter = _filter.Substring(0, _filter.Length - 1); _cursor = 0; break;
                     case ConsoleKey.Backspace when source.CanGoUp:
-                        _restoreId = source.Up(); ResetLevel(); break;
+                        _restoreId = source.Up(); BackLevel(); break;
                     case ConsoleKey.Spacebar when current != null:
                         await ToggleAsync(source, current, items); _cursor++; break;
                     case ConsoleKey.Tab when tabs.Count > 1:
                         _tab = (_tab + ((key.Modifiers & ConsoleModifiers.Shift) != 0 ? tabs.Count - 1 : 1)) % tabs.Count;
-                        _filter = ""; _cursor = 0; _top = 0; break;
+                        _filter = ""; _cursor = 0; _top = 0; _levels.Clear(); break;
                     case ConsoleKey.F2:
                     case ConsoleKey.S when ctrl:
                         if (tabs.Any(t => t.HasSelection)) return BrowserResult.Done;
@@ -117,7 +121,7 @@ public sealed class SelectionBrowser(string standHeader, IReadOnlyList<IBrowserS
                     case ConsoleKey.Escape when _filter.Length > 0:
                         _filter = ""; _cursor = 0; break;
                     case ConsoleKey.Escape when source.CanGoUp:
-                        _restoreId = source.Up(); ResetLevel(); break;
+                        _restoreId = source.Up(); BackLevel(); break;
                     case ConsoleKey.Escape:
                         if (!tabs.Any(t => t.HasSelection) || Confirm(source, items, T("Discard the selection and go back? [y/N]"))) return BrowserResult.Back;
                         break;
@@ -141,6 +145,13 @@ public sealed class SelectionBrowser(string standHeader, IReadOnlyList<IBrowserS
     private int PageSize => Math.Max(3, _screen.Height - 6);
 
     private void ResetLevel() { _filter = ""; _cursor = 0; _top = 0; }
+
+    /// <summary>Up one level: the filter and scroll it had (the cursor goes to the item that was opened, via _restoreId).</summary>
+    private void BackLevel()
+    {
+        if (_levels.Count == 0) { ResetLevel(); return; }
+        (_filter, _cursor, _top) = _levels.Pop();
+    }
 
     private List<BrowserItem> Filter(IReadOnlyList<BrowserItem> all) => _filter.Length == 0
         ? all.ToList()

@@ -11,7 +11,8 @@ public sealed record DumpEdge(string Table, string Column, string RefTable, bool
 public sealed record DumpTableInfo(string Name, long Rows, long Bytes, string Category, int ReferencedBy = 0);
 
 /// <summary>Everything the table list needs: sizes, categories and how many columns reference each table.</summary>
-public sealed record DumpOverview(DumpSourceInfo Source, List<DumpTableInfo> Tables, int Edges);
+/// <para>Edges: every reference between tables (and from views), kept for the table list's "who references it" level.</para>
+public sealed record DumpOverview(DumpSourceInfo Source, List<DumpTableInfo> Tables, List<DumpEdge> Edges);
 
 /// <summary>Table sizes, categories and the reference graph of a stand, read through CstGate (MSSql).</summary>
 public static class DumpCatalog
@@ -45,7 +46,7 @@ public static class DumpCatalog
         var edges = await LoadEdgesAsync(source, m.Tables);
         var incoming = edges.Where(e => !e.View).GroupBy(e => e.RefTable, StringComparer.OrdinalIgnoreCase)
             .ToDictionary(g => g.Key, g => g.Count(), StringComparer.OrdinalIgnoreCase);
-        return new DumpOverview(info, sizes.Select(t => t with { ReferencedBy = incoming.TryGetValue(t.Name, out var n) ? n : 0 }).ToList(), edges.Count);
+        return new DumpOverview(info, sizes.Select(t => t with { ReferencedBy = incoming.TryGetValue(t.Name, out var n) ? n : 0 }).ToList(), edges);
     }
 
     public static async Task<List<DumpTableInfo>> LoadSizesAsync(IDumpSource gate)

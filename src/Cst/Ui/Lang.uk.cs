@@ -557,8 +557,6 @@ public static partial class L
         ["Restored {0} tables, {1} rows, {2} objects, {3} extended properties in {4:0} s."] = "Відновлено {0} таблиць, {1} рядків, {2} об'єктів, {3} extended properties за {4:0} с.",
         ["Some objects failed (above): fix them by hand, or drop the database and restore again."] = "Частина об'єктів не створилася (вище): виправте вручну або видаліть БД і відновіть знову.",
         ["Point the Creatio application at this database (ConnectionStrings.config), use an app folder with the same configuration, and flush Redis."] = "Спрямуйте застосунок Creatio на цю БД (ConnectionStrings.config), візьміть папку застосунку з тією ж конфігурацією й очистіть Redis.",
-        ["Space: full → needed → null · Ctrl+L all tables"] = "Пробіл: full → needed → null · Ctrl+L усі таблиці",
-        ["Space: full → needed → null · Ctrl+L large only"] = "Пробіл: full → needed → null · Ctrl+L лише великі",
         ["left out: {0} · full tables ~{1} of {2}"] = "не взято: {0} · повні таблиці ~{1} з {2}",
         ["config"] = "конфігурація",
         ["log"] = "журнал",
@@ -570,5 +568,11 @@ public static partial class L
         ["(~all)"] = "(~усі)",
         ["Dump written."] = "Дамп записано.",
         ["a whole database into an empty one, big tables left out"] = "уся БД у порожню, без великих таблиць",
+        ["Space: full → needed → null · Enter/→ who references it · Ctrl+L all tables"] = "Пробіл: full → needed → null · Enter/→ хто посилається · Ctrl+L усі таблиці",
+        ["Space: full → needed → null · Enter/→ who references it · Ctrl+L large only"] = "Пробіл: full → needed → null · Enter/→ хто посилається · Ctrl+L лише великі",
+        ["Space: full → needed → null · Enter/→ who references it · ←/Bksp back"] = "Пробіл: full → needed → null · Enter/→ хто посилається · ←/Bksp назад",
+        ["rights/translations: follow its rows"] = "права/переклади: ідуть за її рядками",
+        ["via"] = "через",
+        ["{0} tables reference {1}"] = "{0} таблиць посилаються на {1}",
     };
 }
