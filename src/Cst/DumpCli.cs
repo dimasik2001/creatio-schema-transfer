@@ -73,6 +73,20 @@ static partial class Cli
         using var source = await OpenDumpSourceAsync(a);
         var sw = System.Diagnostics.Stopwatch.StartNew();
         var exporter = new DumpExporter(source, settings.DbData);
+        if (!preview && !json)
+        {
+            // A line with the share done and the time left, at most every 10 s (the time left follows the speed so far).
+            var data = new System.Diagnostics.Stopwatch();
+            var last = TimeSpan.Zero;
+            exporter.DataProgress = pr =>
+            {
+                if (!data.IsRunning) data.Start();
+                bool end = pr.Done >= pr.Total;
+                if (!end && data.Elapsed - last < TimeSpan.FromSeconds(10)) return;
+                last = data.Elapsed;
+                Log.Info($"{pr.Done / pr.Total * 100,5:0.0}%  {FormatEta(data.Elapsed, pr.Done, pr.Total)}  [{pr.TableIndex}/{pr.TableCount}] {pr.Table}: {pr.Rows} rows");
+            };
+        }
         var m = await exporter.ExportAsync(plan, output, preview, s => Log.Info(s));
         if (json) { PrintJson(new { ok = true, archive = output != null ? Path.GetFullPath(output) : null, preview = exporter.Preview, manifest = preview ? null : m }); return 0; }
         PrintDumpPreview(exporter.Preview);
@@ -101,6 +115,15 @@ static partial class Cli
     }
 
     /// <summary>"Table.Column policy" lines; a column name used by more than 3 tables (CreatedById...) becomes one line.</summary>
+    /// <summary>"elapsed 3:10, ~5:20 left" from the share done so far (no estimate before 1 %).</summary>
+    internal static string FormatEta(TimeSpan elapsed, double done, double total)
+    {
+        static string F(TimeSpan t) => t.TotalHours >= 1 ? $"{(int)t.TotalHours}:{t.Minutes:00}:{t.Seconds:00}" : $"{t.Minutes}:{t.Seconds:00}";
+        if (total <= 0 || done / total < 0.01) return $"elapsed {F(elapsed)}";
+        var left = TimeSpan.FromSeconds(elapsed.TotalSeconds * (total - done) / done);
+        return $"elapsed {F(elapsed)}, ~{F(left)} left";
+    }
+
     internal static IEnumerable<string> GroupIncoming(List<string> incoming)
     {
         var parsed = incoming.Select(s => { var sp = s.LastIndexOf(' '); var tc = s.Substring(0, sp); var dot = tc.IndexOf('.');

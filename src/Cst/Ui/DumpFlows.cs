@@ -5,6 +5,7 @@ using Cst.Data;
 using Cst.Dump;
 using Cst.Transfer;
 using Spectre.Console;
+using Spectre.Console.Rendering;
 using static Cst.Ui.L;
 
 namespace Cst.Ui;
@@ -402,7 +403,7 @@ public sealed class DumpFlows(EnvPicker envs, UiState state, UiLog log, string b
         {
             using var source = session.Make();
             var exporter = new DumpExporter(source, Db);
-            var m = (await _data.WithStatusAsync(T("Dumping..."), p => exporter.ExportAsync(session.Plan, path, false, p)))!;
+            var m = await RunWithProgressAsync(exporter, session.Plan, path);
             session.Preview = exporter.Preview;
             UiState.Remember(state.RecentDumps, Path.GetFullPath(path));
             ShowManifest(m);
@@ -415,6 +416,50 @@ public sealed class DumpFlows(EnvPicker envs, UiState state, UiLog log, string b
         }
         UiInput.Pause();
         return null;
+    }
+
+    /// <summary>
+    /// The dump with a progress bar: before the rows (structure, references) the bar is indeterminate and shows the step;
+    /// while rows are written it shows the share done, the time spent and the time left (Spectre estimates it from the speed).
+    /// </summary>
+    private async Task<DumpManifest> RunWithProgressAsync(DumpExporter exporter, DumpPlan plan, string path)
+    {
+        DumpManifest? result = null;
+        log.Quiet = true;
+        try
+        {
+            await AnsiConsole.Progress()
+                .AutoClear(false)
+                .HideCompleted(false)
+                .Columns(new FixedDescriptionColumn(Math.Max(20, UiInput.Width - 75)), new ProgressBarColumn(), new PercentageColumn(),
+                    new ElapsedTimeColumn(), new RemainingTimeColumn(), new SpinnerColumn())
+                .StartAsync(async ctx =>
+                {
+                    var task = ctx.AddTask(Markup.Escape(T("Dumping...")), maxValue: 100);
+                    task.IsIndeterminate = true;
+                    string Line(string text) => Markup.Escape(text);
+                    exporter.DataProgress = p =>
+                    {
+                        if (task.IsIndeterminate) { task.IsIndeterminate = false; task.MaxValue = Math.Max(1, p.Total); }
+                        task.Value = Math.Min(p.Done, task.MaxValue);
+                        task.Description = Line($"[{p.TableIndex}/{p.TableCount}] {p.Table}: {p.Rows}");
+                    };
+                    result = await exporter.ExportAsync(plan, path, false, line => { if (task.IsIndeterminate) task.Description = Line(line); });
+                    task.Value = task.MaxValue;
+                    task.Description = Line(T("Dump written."));
+                });
+        }
+        finally { log.Quiet = false; }
+        return result!;
+    }
+
+    /// <summary>The task description in a column of fixed width, so the bar does not jump with the table name.</summary>
+    private sealed class FixedDescriptionColumn(int width) : ProgressColumn
+    {
+        protected override bool NoWrap => true;
+        public override int? GetColumnWidth(RenderOptions options) => width;
+        public override IRenderable Render(RenderOptions options, ProgressTask task, TimeSpan deltaTime) =>
+            new Markup(task.Description).Overflow(Overflow.Ellipsis);
     }
 
     private static void ShowManifest(DumpManifest m)

@@ -25,6 +25,12 @@ public sealed class DumpPreviewTable
 }
 
 /// <summary>
+/// Progress of the data phase of a dump. Done/Total are in estimated bytes: a table weighs its size in the database
+/// (data + indexes), a left-out table the share of its rows it keeps; a table is done by the share of its rows written.
+/// </summary>
+public sealed record DumpProgress(double Done, double Total, string Table, int TableIndex, int TableCount, long Rows);
+
+/// <summary>
 /// db-dump: the structure and rows of a whole Creatio database (MSSql) through CstGate, except what the plan excludes.
 /// References into an excluded table are kept consistent: "pull" takes the referenced rows (closure over other excluded
 /// tables), "null" writes NULL instead of an Id the dump does not hold. Record rights and translations (Sys&lt;T&gt;Right/Lcz)
@@ -44,6 +50,21 @@ public sealed class DumpExporter(IDumpSource source, DataSettings settings)
     private readonly List<DumpEdge> _viewEdges = [];
 
     public List<DumpPreviewTable> Preview { get; } = [];
+
+    /// <summary>Called while rows are written (after every page and table), for a progress bar with the time left.</summary>
+    public Action<DumpProgress>? DataProgress { get; set; }
+
+    /// <summary>Rows a table is expected to give and its weight in the progress (at least 64 KB: every table costs a query).</summary>
+    private (long Rows, double Weight) Expected(DumpTable t)
+    {
+        double share = 1;
+        if (t.CompanionOf != null && _tables.TryGetValue(t.CompanionOf, out var main))
+            share = main.SourceRows > 0 ? Math.Min(1, (double)Kept(main.Name).Count / main.SourceRows) : 0;
+        else if (!IsFull(t))
+            share = t.SourceRows > 0 ? Math.Min(1, (double)Kept(t.Name).Count / t.SourceRows) : 0;
+        long rows = (long)Math.Ceiling(t.SourceRows * share);
+        return (rows, Math.Max(65536, t.SourceBytes * share));
+    }
 
     public async Task<DumpManifest> ExportAsync(DumpPlan plan, string? output, bool previewOnly, Action<string>? progress = null)
     {
@@ -113,6 +134,8 @@ public sealed class DumpExporter(IDumpSource source, DataSettings settings)
             var order = m.Tables.Where(t => !IsFull(t) && t.CompanionOf == null)
                 .Concat(m.Tables.Where(t => t.CompanionOf != null))
                 .Concat(m.Tables.Where(t => IsFull(t) && t.CompanionOf == null)).ToList();
+            var expected = order.ToDictionary(t => t, Expected);
+            double total = expected.Values.Sum(x => x.Weight), done = 0;
             int i = 0;
             foreach (var t in order)
             {
@@ -120,7 +143,10 @@ public sealed class DumpExporter(IDumpSource source, DataSettings settings)
                 var tw = Stopwatch.StartNew();
                 w.BeginTable(t);
                 var nullers = NullersOf(t);
+                var (expRows, weight) = expected[t];
+                DataProgress?.Invoke(new DumpProgress(done, total, t.Name, i, order.Count, 0));
                 await foreach (var page in ReadAsync(t))
+                {
                     foreach (var row in page)
                     {
                         foreach (var (index, column, kept) in nullers)
@@ -131,7 +157,13 @@ public sealed class DumpExporter(IDumpSource source, DataSettings settings)
                             }
                         w.Write(row);
                     }
+                    // Statistics can be behind: a table that gives more rows than expected stays just below its weight.
+                    var part = expRows > 0 ? Math.Min(0.99, (double)t.Rows / expRows) : 0.99;
+                    DataProgress?.Invoke(new DumpProgress(done + weight * part, total, t.Name, i, order.Count, t.Rows));
+                }
                 w.EndTable();
+                done += weight;
+                DataProgress?.Invoke(new DumpProgress(done, total, t.Name, i, order.Count, t.Rows));
                 if (t.Rows > 0 || !IsFull(t))
                     progress($"[{i}/{order.Count}] {t.Name}: {t.Rows} rows{(IsFull(t) ? "" : $" ({t.Mode})")}, {tw.Elapsed.TotalSeconds:0.0} s");
             }
