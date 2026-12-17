@@ -61,7 +61,7 @@ public static class DumpCatalog
     /// Lookup references from SysEntitySchemaReference (Creatio metadata, incl. weak references without a foreign key such as
     /// CreatedBy) plus single-column physical foreign keys to an Id column. Only columns that exist in <paramref name="tables"/>.
     /// </summary>
-    public static async Task<List<DumpEdge>> LoadEdgesAsync(IDumpSource gate, IReadOnlyList<DumpTable> tables)
+    public static async Task<List<DumpEdge>> LoadEdgesAsync(IDumpSource gate, IReadOnlyList<DumpTable> tables, List<string>? notes = null)
     {
         var byName = tables.GroupBy(t => t.Name, StringComparer.OrdinalIgnoreCase).ToDictionary(g => g.Key, g => g.First(), StringComparer.OrdinalIgnoreCase);
         var edges = new Dictionary<(string, string), DumpEdge>();
@@ -81,6 +81,9 @@ public static class DumpCatalog
                 "WHERE v.is_ms_shipped = 0 AND TYPE_NAME(c.system_type_id) = 'uniqueidentifier'")).Rows
             .Select(r => (DbCatalog.Str(r[0]).ToLowerInvariant(), DbCatalog.Str(r[1]).ToLowerInvariant())).ToHashSet();
         bool ViewHas(string v, string c) => viewCols.Contains((v.ToLowerInvariant(), c.ToLowerInvariant()));
+
+        // References from views are only reported (View = true): a view is a projection with no rows of its own, so the
+        // dump ignores them unless the plan asks for one (refs: - View.Column pull) — decision of the user, 2026-12-04.
         void AddView(string view, string column, string refTable)
         {
             if (byName.ContainsKey(view) || !byName.TryGetValue(refTable, out var r)) return;

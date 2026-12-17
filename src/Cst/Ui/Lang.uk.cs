@@ -535,7 +535,7 @@ public static partial class L
         ["SQL condition (e.g. CreatedOn > '2026-01-01'):"] = "SQL-умова (напр. CreatedOn > '2026-01-01'):",
         ["Every table is dumped in full: there are no references into left-out tables."] = "Усі таблиці йдуть повністю: посилань на невзяті таблиці немає.",
         ["Which reference? (default: null for a table in null mode, otherwise pull)"] = "Яке посилання? (типово: null для таблиці в режимі null, інакше pull)",
-        ["pull — take the referenced rows into the dump"] = "pull — узяти рядки, на які посилаються, у дамп",
+        ["pull — take the referenced rows into the dump; for a view: run it and take what it shows"] = "pull — узяти рядки, на які посилаються, у дамп; для представлення — виконати його й узяти те, що воно показує",
         ["null — write NULL where the row is not in the dump (not for NOT NULL columns)"] = "null — писати NULL, якщо рядка немає в дампі (не для NOT NULL колонок)",
         ["Dump file:"] = "Файл дампу:",
         ["Dumping..."] = "Знімаю дамп...",

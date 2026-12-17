@@ -40,7 +40,7 @@ public sealed class DumpExporter(IDumpSource source, DataSettings settings)
     private readonly Dictionary<string, HashSet<Guid>> _kept = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, long> _ownRows = new(StringComparer.OrdinalIgnoreCase);
     private List<(DumpEdge Edge, string Policy)> _edges = [];
-    /// <summary>References from database views into non-full tables: always pulled (values may come from code).</summary>
+    /// <summary>References from database views into non-full tables that the plan pulls (refs: - View.Column pull).</summary>
     private readonly List<DumpEdge> _viewEdges = [];
 
     public List<DumpPreviewTable> Preview { get; } = [];
@@ -72,11 +72,15 @@ public sealed class DumpExporter(IDumpSource source, DataSettings settings)
 
         // 3. References into non-full tables and their policies.
         progress("Reading references...");
-        foreach (var e in await DumpCatalog.LoadEdgesAsync(_gate, m.Tables))
+        var notes = new List<string>();
+        foreach (var e in await DumpCatalog.LoadEdgesAsync(_gate, m.Tables, notes))
         {
             if (e.View)
             {
-                if (!IsFull(_tables[e.RefTable]) && _tables[e.RefTable].CompanionOf == null) _viewEdges.Add(e);
+                if (IsFull(_tables[e.RefTable]) || _tables[e.RefTable].CompanionOf != null) continue;
+                // A view is a projection: its references are ignored unless the plan pulls one (refs: - View.Column pull),
+                // e.g. VwProcessLib.StartOptionsImageId → SysImage, whose Ids come from a function (process icons).
+                if (plan.PolicyFor(e.Table, e.Column) == RefPolicy.Pull) _viewEdges.Add(e);
                 continue;
             }
             var from = _tables[e.Table];
@@ -93,6 +97,7 @@ public sealed class DumpExporter(IDumpSource source, DataSettings settings)
             _edges.Add((e, policy));
         }
         if (errors.Count > 0) throw new TransferException(errors);
+        foreach (var n in notes) progress(n);
         foreach (var t in m.Tables.Where(t => !IsFull(t) && t.CompanionOf == null && !HasId(t)))
             if (_edges.Any(x => x.Edge.RefTable.Equals(t.Name, StringComparison.OrdinalIgnoreCase) && x.Policy == RefPolicy.Pull))
                 _warnings.Add($"{t.Name} has no Id column: rows referenced by the dump cannot be pulled.");
@@ -222,8 +227,7 @@ public sealed class DumpExporter(IDumpSource source, DataSettings settings)
             }
         }
 
-        // References from views: what the view returns on the source is pulled (VwProcessLib.StartOptionsImageId → SysImage
-        // comes from a function with constant Ids, invisible to the graph). A view that fails is a warning.
+        // References from views the plan asked for: what the view returns on the source is pulled. A view that fails is a warning.
         foreach (var g in _viewEdges.Where(e => HasId(_tables[e.RefTable])).GroupBy(e => e.RefTable, StringComparer.OrdinalIgnoreCase))
         {
             progress($"Collecting {g.Key} rows referenced by {g.Count()} view columns...");

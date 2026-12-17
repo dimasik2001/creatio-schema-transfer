@@ -330,9 +330,9 @@ public sealed class DumpFlows(EnvPicker envs, UiState state, UiLog log, string b
             return;
         }
         if (!await LoadPreviewAsync(session)) return;
-        // Table.Column → referenced table, for references into left-out tables (views are always pulled).
+        // Table.Column → referenced table, for references into left-out tables (a view appears only when the plan pulls it).
         var refs = session.Preview!.Where(p => p.CompanionOf == null)
-            .SelectMany(p => p.Incoming.Where(i => !i.EndsWith("(view)")).Select(i => (Key: i.Substring(0, i.LastIndexOf(' ')), Ref: p.Name)))
+            .SelectMany(p => p.Incoming.Select(i => (Key: i.Substring(0, i.LastIndexOf(' ')), Ref: p.Name)))
             .GroupBy(x => x.Key).Select(g => g.First()).OrderBy(x => x.Key, StringComparer.OrdinalIgnoreCase).ToList();
         const string typed = "\u0000typed", back = "\u0000back";
         string Line(string key, string refTable)
@@ -364,7 +364,7 @@ public sealed class DumpFlows(EnvPicker envs, UiState state, UiLog log, string b
             .Title(F("Policy for {0}:", choice))
             .UseConverter(p => Markup.Escape(p switch
             {
-                RefPolicy.Pull => T("pull — take the referenced rows into the dump"),
+                RefPolicy.Pull => T("pull — take the referenced rows into the dump; for a view: run it and take what it shows"),
                 RefPolicy.Null => T("null — write NULL where the row is not in the dump (not for NOT NULL columns)"),
                 _ => T("default")
             }))
