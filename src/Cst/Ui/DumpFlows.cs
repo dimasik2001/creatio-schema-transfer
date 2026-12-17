@@ -274,7 +274,7 @@ public sealed class DumpFlows(EnvPicker envs, UiState state, UiLog log, string b
         {
             var refs = Cli.GroupIncoming(p.Incoming).ToList();
             var shown = string.Join("\n", refs.Take(6)) + (refs.Count > 6 ? "\n" + F("… {0} more", refs.Count - 6) : "");
-            var keeps = p.CompanionOf != null ? F("rows of {0}", p.CompanionOf) : p.KeptIds.ToString();
+            var keeps = p.CompanionOf != null ? F("rows of {0}", p.CompanionOf) : p.KeptIds + (p.KeepsAlmostAll ? " " + T("(~all)") : "");
             t.AddRow(Markup.Escape(p.Name), TableReport.FormatBytes(p.SourceBytes), p.SourceRows.ToString(), Markup.Escape(p.Mode), Markup.Escape(keeps), Markup.Escape(shown));
         }
         AnsiConsole.Write(t);

@@ -567,6 +567,7 @@ public static partial class L
         ["no rows, references → NULL"] = "без рядків, посилання → NULL",
         ["Showing large and left-out tables (large: ≥ {0} MB)."] = "Показано великі й невзяті таблиці (великі: ≥ {0} МБ).",
         ["Showing all tables ({0})."] = "Показано всі таблиці ({0}).",
+        ["(~all)"] = "(~усі)",
         ["a whole database into an empty one, big tables left out"] = "уся БД у порожню, без великих таблиць",
     };
 }

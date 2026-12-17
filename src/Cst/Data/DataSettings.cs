@@ -25,6 +25,8 @@ public sealed class DataSettings
     public double DumpPageMb { get; set; } = 16;
     /// <summary>db-dump: most rows in one page.</summary>
     public int DumpPageRows { get; set; } = 20000;
+    /// <summary>db-dump: Ids per page when collecting the rows a left-out table must keep (one answer per page).</summary>
+    public int DumpIdPage { get; set; } = 200000;
 
     public bool IsLarge(long rows, long bytes) =>
         bytes >= LargeTableMb * 1024 * 1024 || (LargeTableRows is { } r && rows >= r);

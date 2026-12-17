@@ -18,6 +18,8 @@ public sealed class DumpPreviewTable
     /// <summary>Distinct Ids the dump references (pull), incl. own rows; dangling references count too.</summary>
     public long KeptIds { get; set; }
     public string? CompanionOf { get; set; }
+    /// <summary>The pulled rows are ~all the table has (≥ 90 % of at least 10 000 rows): excluding it saves almost nothing.</summary>
+    public bool KeepsAlmostAll => CompanionOf == null && SourceRows >= 10000 && KeptIds >= SourceRows * 0.9;
     /// <summary>References into this table: "Table.Column pull|null (n ids)".</summary>
     public List<string> Incoming { get; set; } = [];
 }
@@ -141,6 +143,32 @@ public sealed class DumpExporter(IDumpSource source, DataSettings settings)
     private string Q(string n) => _sql.Q(n);
     private static string Tbl(DumpTable t) => "[" + t.Schema.Replace("]", "]]") + "].[" + t.Name.Replace("]", "]]") + "]";
 
+    /// <summary>Ids per page when collecting referenced rows. A whole result in one answer ran out of memory on a 19 GB
+    /// production database (2026-12-04): CstGate buffers the answer in the Creatio process, cst held it several times over.</summary>
+    private int IdPage => Math.Max(1, settings.DumpIdPage);
+
+    /// <summary>
+    /// Reads a single-column Guid result in keyset pages: <paramref name="sql"/>(false) is the first page,
+    /// <paramref name="sql"/>(true) the next ones, filtering on "&gt; @after" and ordered by the value. Returns the count read.
+    /// </summary>
+    private async Task<long> CollectIdsAsync(Func<bool, string> sql, Action<List<Guid>> add, Action<long> progress)
+    {
+        long total = 0;
+        Guid? after = null;
+        while (true)
+        {
+            var p = after == null ? null : new JsonObject { ["after"] = new JsonObject { ["type"] = "guid", ["value"] = after.Value.ToString() } };
+            var rows = (await _gate.QueryAsync(sql(after != null), p)).Rows;
+            var ids = rows.Select(r => Guid.Parse(DbCatalog.Str(r[0]))).ToList();
+            add(ids);
+            total += ids.Count;
+            if (ids.Count < IdPage) return total;
+            progress(total);
+            // The server ordered the page; its last value is the largest in SQL Server's uniqueidentifier order.
+            after = ids[^1];
+        }
+    }
+
     private HashSet<Guid> Kept(string table) =>
         _kept.TryGetValue(table, out var s) ? s : _kept[table] = [];
 
@@ -166,12 +194,11 @@ public sealed class DumpExporter(IDumpSource source, DataSettings settings)
             if (mode.Kind == DumpModeKind.Top && !HasColumn(t, mode.OrderColumn!))
                 throw new TransferException([$"{t.Name}: no column '{mode.OrderColumn}' to order the top rows by."]);
             progress($"Choosing {t.Name} rows ({mode})...");
-            var sql = mode.Kind == DumpModeKind.Top
-                ? $"SELECT TOP ({mode.Top}) {Q("Id")} FROM {Tbl(t)} ORDER BY {Q(mode.OrderColumn!)} {(mode.Descending ? "DESC" : "ASC")}"
-                : $"SELECT {Q("Id")} FROM {Tbl(t)} WHERE ({mode.Where})";
-            var ids = (await _gate.QueryAsync(sql)).Rows.Select(r => Guid.Parse(DbCatalog.Str(r[0]))).ToList();
-            _ownRows[t.Name] = ids.Count;
-            AddIds(t.Name, ids);
+            var inner = mode.Kind == DumpModeKind.Top
+                ? $"SELECT TOP ({mode.Top}) {Q("Id")} AS v FROM {Tbl(t)} ORDER BY {Q(mode.OrderColumn!)} {(mode.Descending ? "DESC" : "ASC")}"
+                : $"SELECT {Q("Id")} AS v FROM {Tbl(t)} WHERE ({mode.Where})";
+            _ownRows[t.Name] = await CollectIdsAsync(after => $"SELECT TOP ({IdPage}) v FROM ({inner}) x{(after ? " WHERE v > @after" : "")} ORDER BY v",
+                ids => AddIds(t.Name, ids), n => progress($"Choosing {t.Name} rows ({mode}): {n}..."));
         }
 
         // References from full tables: the distinct values, computed by the server.
@@ -182,11 +209,16 @@ public sealed class DumpExporter(IDumpSource source, DataSettings settings)
         {
             var list = g.Select(x => x.Edge).ToList();
             progress($"Collecting {g.Key} rows referenced by {list.Count} columns of full tables...");
+            long total = 0;
             for (int i = 0; i < list.Count; i += 50)
             {
-                var sql = string.Join(" UNION ", list.Skip(i).Take(50).Select(e => $"SELECT {Q(e.Column)} FROM {Tbl(_tables[e.Table])} WHERE {Q(e.Column)} IS NOT NULL"));
-                var res = await _gate.QueryAsync(sql);
-                AddIds(g.Key, res.Rows.Select(r => Guid.Parse(DbCatalog.Str(r[0]))));
+                var batch = list.Skip(i).Take(50).ToList();
+                // Keyset pages over the UNION: the "> @after" condition goes into every branch, so each page reads only
+                // the values above the last one (an index on the column makes that a seek).
+                total += await CollectIdsAsync(after => $"SELECT TOP ({IdPage}) v FROM (" +
+                        string.Join(" UNION ", batch.Select(e => $"SELECT {Q(e.Column)} AS v FROM {Tbl(_tables[e.Table])} WHERE {Q(e.Column)} IS NOT NULL{(after ? $" AND {Q(e.Column)} > @after" : "")}")) +
+                        ") u ORDER BY v",
+                    ids => AddIds(g.Key, ids), n => progress($"Collecting {g.Key} rows referenced by {list.Count} columns of full tables: {total + n} Ids..."));
             }
         }
 
@@ -199,8 +231,8 @@ public sealed class DumpExporter(IDumpSource source, DataSettings settings)
             {
                 try
                 {
-                    var res = await _gate.QueryAsync($"SELECT DISTINCT {Q(e.Column)} FROM [dbo].{Q(e.Table)} WHERE {Q(e.Column)} IS NOT NULL");
-                    AddIds(g.Key, res.Rows.Select(r => Guid.Parse(DbCatalog.Str(r[0]))));
+                    await CollectIdsAsync(after => $"SELECT DISTINCT TOP ({IdPage}) {Q(e.Column)} FROM [dbo].{Q(e.Table)} WHERE {Q(e.Column)} IS NOT NULL{(after ? $" AND {Q(e.Column)} > @after" : "")} ORDER BY {Q(e.Column)}",
+                        ids => AddIds(g.Key, ids), n => progress($"Collecting {g.Key} rows referenced by view {e.Table}.{e.Column}: {n} Ids..."));
                 }
                 catch (GateException ex) { _warnings.Add($"View {e.Table}.{e.Column} → {e.RefTable}: not read ({ex.Message}); its rows may be missing."); }
             }
@@ -248,6 +280,9 @@ public sealed class DumpExporter(IDumpSource source, DataSettings settings)
             foreach (var e in _viewEdges.Where(x => x.RefTable.Equals(t.Name, StringComparison.OrdinalIgnoreCase)))
                 p.Incoming.Add($"{e.Table}.{e.Column} pull(view)");
             Preview.Add(p);
+            if (p.KeepsAlmostAll)
+                _warnings.Add($"{t.Name}: the dump references {p.KeptIds} of its {t.SourceRows} rows, so leaving it out saves almost nothing. " +
+                              "Dump it in full, or set the references into it to null.");
         }
     }
 

@@ -94,7 +94,7 @@ static partial class Cli
         int w = Math.Max(20, preview.Select(t => t.Name.Length).Max());
         foreach (var t in preview)
         {
-            var take = t.CompanionOf != null ? $"rows of the {t.CompanionOf} rows kept" : $"keeps <= {t.KeptIds} rows" + (t.OwnRows > 0 ? $" ({t.OwnRows} by mode)" : "");
+            var take = t.CompanionOf != null ? $"rows of the {t.CompanionOf} rows kept" : $"keeps <= {t.KeptIds} rows" + (t.OwnRows > 0 ? $" ({t.OwnRows} by mode)" : "") + (t.KeepsAlmostAll ? " (~all of them)" : "");
             Console.WriteLine($"  {t.Name.PadRight(w)} {TableReport.FormatBytes(t.SourceBytes),10}  {t.SourceRows,10} rows  {t.Mode,-10} -> {take}");
             foreach (var line in GroupIncoming(t.Incoming)) Console.WriteLine($"  {"".PadRight(w)}   <- {line}");
         }
