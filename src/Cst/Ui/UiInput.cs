@@ -76,6 +76,8 @@ public static class UiInput
     public static void Pause(string? text = null)
     {
         AnsiConsole.MarkupLine($"[grey]{Markup.Escape(text ?? L.T("Press any key to continue..."))}[/]");
+        // Keys pressed during a long operation must not close the message before it is read.
+        if (IsRealConsole && IsInteractive()) while (Console.KeyAvailable) Console.ReadKey(true);
         ReadKey();
     }
 

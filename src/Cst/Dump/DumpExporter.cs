@@ -131,6 +131,7 @@ public sealed class DumpExporter(IDumpSource source, DataSettings settings)
         // 5. Data: non-full tables, companions, then full tables (null references replaced on the way).
         using (var w = new DumpArchiveWriter(output))
         {
+            w.WriteExtendedProperties(m);
             var order = m.Tables.Where(t => !IsFull(t) && t.CompanionOf == null)
                 .Concat(m.Tables.Where(t => t.CompanionOf != null))
                 .Concat(m.Tables.Where(t => IsFull(t) && t.CompanionOf == null)).ToList();
@@ -340,7 +341,7 @@ public sealed class DumpExporter(IDumpSource source, DataSettings settings)
 
         if (t.CompanionOf != null || !IsFull(t))
         {
-            var ids = Kept(t.CompanionOf ?? t.Name).ToList();
+            var ids = Kept(t.CompanionOf ?? t.Name);
             var key = t.CompanionOf != null ? "RecordId" : "Id";
             if (!HasId(t) && t.CompanionOf == null)
             {
@@ -352,9 +353,17 @@ public sealed class DumpExporter(IDumpSource source, DataSettings settings)
                     yield return (await _gate.QueryAsync($"{select} WHERE ({mode.Where})")).Rows;
                 yield break;
             }
+            // Batches straight from the kept set (nothing changes it while rows are written): no copy of millions of Ids.
             int batch = (int)Math.Max(1, Math.Min(1000, PageRows(t)));
-            for (int i = 0; i < ids.Count; i += batch)
-                yield return (await _gate.QueryAsync($"{select} WHERE {Q(key)} IN ({SqlDialect.GuidList(ids.Skip(i).Take(batch))})")).Rows;
+            var part = new List<Guid>(batch);
+            foreach (var id in ids)
+            {
+                part.Add(id);
+                if (part.Count < batch) continue;
+                await foreach (var rows in ReadByIdsAsync(t, select, key, part)) yield return rows;
+                part.Clear();
+            }
+            if (part.Count > 0) await foreach (var rows in ReadByIdsAsync(t, select, key, part)) yield return rows;
             yield break;
         }
 
@@ -371,31 +380,109 @@ public sealed class DumpExporter(IDumpSource source, DataSettings settings)
             await foreach (var chunk in _gate.StreamAsync(select, (int)Math.Min(page, 5000))) yield return chunk;
             yield break;
         }
-        if (t.PrimaryKey.Count == 1 && t.PrimaryKey[0].Equals("Id", StringComparison.OrdinalIgnoreCase) && HasId(t))
-        {
-            int idIndex = cols.FindIndex(c => c.Equals("Id", StringComparison.OrdinalIgnoreCase));
-            Guid? after = null;
-            while (true)
-            {
-                var p = after == null ? null : new JsonObject { ["after"] = new JsonObject { ["type"] = "guid", ["value"] = after.Value.ToString() } };
-                var res = await _gate.QueryAsync($"SELECT TOP ({page}) {_sql.Cols(cols)} FROM {Tbl(t)}{(after == null ? "" : $" WHERE {Q("Id")} > @after")} ORDER BY {Q("Id")}", p);
-                if (res.Rows.Count > 0) yield return res.Rows;
-                if (res.Rows.Count < page) yield break;
-                after = Guid.Parse(DbCatalog.Str(res.Rows[^1][idIndex]));
-            }
-        }
         if (t.PrimaryKey.Count > 0)
         {
-            var order = string.Join(", ", t.PrimaryKey.Select(Q));
-            for (long offset = 0; ; offset += page)
-            {
-                var res = await _gate.QueryAsync($"{select} ORDER BY {order} OFFSET {offset} ROWS FETCH NEXT {page} ROWS ONLY");
-                if (res.Rows.Count > 0) yield return res.Rows;
-                if (res.Rows.Count < page) yield break;
-            }
+            bool byId = t.PrimaryKey.Count == 1 && t.PrimaryKey[0].Equals("Id", StringComparison.OrdinalIgnoreCase) && HasId(t);
+            await foreach (var rows in byId ? ReadKeysetAsync(t, cols, page) : ReadOffsetAsync(t, select, page)) yield return rows;
+            yield break;
         }
         if (t.SourceBytes > 64L * 1024 * 1024) _warnings.Add($"{t.Name}: no primary key, read in one query ({TableReport.FormatBytes(t.SourceBytes)}).");
         yield return (await _gate.QueryAsync(select)).Rows;
+    }
+
+    /// <summary>A whole table in pages by its Id: every page starts after the last Id of the one before.</summary>
+    private async IAsyncEnumerable<List<JsonArray>> ReadKeysetAsync(DumpTable t, List<string> cols, long page)
+    {
+        int idIndex = cols.FindIndex(c => c.Equals("Id", StringComparison.OrdinalIgnoreCase));
+        Guid? after = null;
+        string Sql(long top, string what) => $"SELECT TOP ({top}) {what} FROM {Tbl(t)}{(after == null ? "" : $" WHERE {Q("Id")} > @after")} ORDER BY {Q("Id")}";
+        JsonObject? After() => after == null ? null : new JsonObject { ["after"] = new JsonObject { ["type"] = "guid", ["value"] = after.Value.ToString() } };
+        while (true)
+        {
+            var parts = await PartsAsync(t, page, size => Sql(page, size), After());
+            foreach (var take in parts)
+            {
+                var res = await _gate.QueryAsync(Sql(take, _sql.Cols(cols)), After());
+                if (res.Rows.Count > 0) yield return res.Rows;
+                if (res.Rows.Count < take) yield break;
+                after = Guid.Parse(DbCatalog.Str(res.Rows[^1][idIndex]));
+            }
+            if (parts.Sum() < page) yield break;
+        }
+    }
+
+    /// <summary>A whole table in pages by offset, ordered by its primary key.</summary>
+    private async IAsyncEnumerable<List<JsonArray>> ReadOffsetAsync(DumpTable t, string select, long page)
+    {
+        var order = string.Join(", ", t.PrimaryKey.Select(Q));
+        long offset = 0;
+        string Page(long rows) => $" ORDER BY {order} OFFSET {offset} ROWS FETCH NEXT {rows} ROWS ONLY";
+        while (true)
+        {
+            var parts = await PartsAsync(t, page, size => $"SELECT {size} FROM {Tbl(t)}{Page(page)}");
+            foreach (var take in parts)
+            {
+                var res = await _gate.QueryAsync(select + Page(take));
+                if (res.Rows.Count > 0) yield return res.Rows;
+                if (res.Rows.Count < take) yield break;
+                offset += take;
+            }
+            if (parts.Sum() < page) yield break;
+        }
+    }
+
+    /// <summary>The rows with these keys: streamed by a direct source, else in answers of at most ~DumpPageMb.</summary>
+    private async IAsyncEnumerable<List<JsonArray>> ReadByIdsAsync(DumpTable t, string select, string key, List<Guid> ids)
+    {
+        string where = $" WHERE {Q(key)} IN ({SqlDialect.GuidList(ids)})";
+        if (_gate.CanStream)
+        {
+            await foreach (var chunk in _gate.StreamAsync(select + where, 5000)) yield return chunk;
+            yield break;
+        }
+        // Several rows can share a RecordId: the batch is halved until its rows fit, not split by row.
+        if (ids.Count > 1 && SizeOf(t) is { } size)
+        {
+            var total = await _gate.QueryAsync($"SELECT SUM({size}) FROM {Tbl(t)}{where}");
+            if (total.Rows.Count > 0 && DbCatalog.Int(total.Rows[0][0]) > PageBytes)
+            {
+                int half = ids.Count / 2;
+                await foreach (var rows in ReadByIdsAsync(t, select, key, ids.GetRange(0, half))) yield return rows;
+                await foreach (var rows in ReadByIdsAsync(t, select, key, ids.GetRange(half, ids.Count - half))) yield return rows;
+                yield break;
+            }
+        }
+        yield return (await _gate.QueryAsync(select + where)).Rows;
+    }
+
+    private long PageBytes => (long)Math.Max(1, settings.DumpPageMb * 1024 * 1024);
+
+    /// <summary>SQL for the bytes of a row's unlimited columns (files, long texts); null when the table has none, so its
+    /// average row size is good enough to choose a page.</summary>
+    private string? SizeOf(DumpTable t)
+    {
+        var big = t.LoadColumns.Where(c => c.BaseType is "image" or "text" or "ntext" or "xml" || c.SqlType.EndsWith("(max)", StringComparison.OrdinalIgnoreCase)).ToList();
+        return big.Count == 0 ? null : string.Join(" + ", big.Select(c => $"ISNULL(CAST(DATALENGTH({Q(c.Name)}) AS bigint), 0)"));
+    }
+
+    /// <summary>
+    /// Row counts of the answers one page is read in, each at most <see cref="PageBytes"/> (a larger row is an answer of its
+    /// own). <paramref name="sql"/> selects the given size of every row of the page. Without unlimited columns: the page itself.
+    /// </summary>
+    private async Task<List<long>> PartsAsync(DumpTable t, long page, Func<string, string> sql, JsonObject? parameters = null)
+    {
+        if (SizeOf(t) is not { } size) return [page];
+        var parts = new List<long>();
+        long rows = 0, bytes = 0;
+        foreach (var r in (await _gate.QueryAsync(sql(size), parameters)).Rows)
+        {
+            long s = DbCatalog.Int(r[0]);
+            if (rows > 0 && bytes + s > PageBytes) { parts.Add(rows); rows = bytes = 0; }
+            rows++;
+            bytes += s;
+        }
+        if (rows > 0) parts.Add(rows);
+        return parts;
     }
 
     private long PageRows(DumpTable t)

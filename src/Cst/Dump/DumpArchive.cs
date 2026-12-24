@@ -17,7 +17,8 @@ public sealed class DumpArchiveWriter : IDisposable
     public const long BytesPerFile = 128L * 1024 * 1024;
 
     private readonly ZipArchive _zip;
-    private StreamWriter? _file;
+    private Stream? _file;
+    private RowWriter? _rows;
     private DumpTable? _table;
     private long _fileRows, _fileBytes;
 
@@ -40,37 +41,52 @@ public sealed class DumpArchiveWriter : IDisposable
     public void Write(JsonArray row)
     {
         if (_table == null) throw new InvalidOperationException("BeginTable first.");
-        if (_file == null || _fileRows >= RowsPerFile || _fileBytes >= BytesPerFile)
+        if (_file == null || _rows == null || _fileRows >= RowsPerFile || _fileBytes >= BytesPerFile)
         {
-            _file?.Dispose();
+            CloseFile();
             var name = $"data/{_table.Schema}.{_table.Name}/{_table.Files.Count + 1:D6}.ndjson";
             _table.Files.Add(name);
-            _file = new StreamWriter(_zip.CreateEntry(name, CompressionLevel.Fastest).Open(), new UTF8Encoding(false));
+            _file = _zip.CreateEntry(name, CompressionLevel.Fastest).Open();
+            _rows = new RowWriter(_file);
             _fileRows = _fileBytes = 0;
         }
-        var line = row.ToJsonString();
-        _file.WriteLine(line);
+        _fileBytes += _rows.Write(row);
         _fileRows++;
-        _fileBytes += line.Length;
         _table.Rows++;
+    }
+
+    private void CloseFile()
+    {
+        if (_file == null) return;
+        try { _rows?.Finish(); }
+        finally
+        {
+            _rows = null;
+            _file.Dispose();
+            _file = null;
+        }
     }
 
     public void EndTable()
     {
-        _file?.Dispose();
-        _file = null;
+        CloseFile();
         _table = null;
+    }
+
+    /// <summary>Writes the extended properties and drops them from memory (200 000+ on a Creatio database): before the rows.</summary>
+    public void WriteExtendedProperties(DumpManifest manifest)
+    {
+        EndTable();
+        if (manifest.ExtendedProperties.Count == 0) return;
+        manifest.ExtendedPropertiesFile = "schema/extended-properties.ndjson";
+        using (var w = new StreamWriter(_zip.CreateEntry(manifest.ExtendedPropertiesFile, CompressionLevel.Optimal).Open(), new UTF8Encoding(false)))
+            foreach (var p in manifest.ExtendedProperties) w.WriteLine(JsonSerializer.Serialize(p.ToArray()));
+        manifest.ExtendedProperties = [];
     }
 
     public void Finish(DumpManifest manifest)
     {
-        EndTable();
-        if (manifest.ExtendedProperties.Count > 0)
-        {
-            manifest.ExtendedPropertiesFile = "schema/extended-properties.ndjson";
-            using var w = new StreamWriter(_zip.CreateEntry(manifest.ExtendedPropertiesFile, CompressionLevel.Optimal).Open(), new UTF8Encoding(false));
-            foreach (var p in manifest.ExtendedProperties) w.WriteLine(JsonSerializer.Serialize(p.ToArray()));
-        }
+        WriteExtendedProperties(manifest);
         using (var w = new StreamWriter(_zip.CreateEntry("plan.txt").Open(), new UTF8Encoding(false))) w.Write(manifest.Plan);
         using (var w = new StreamWriter(_zip.CreateEntry("manifest.json").Open(), new UTF8Encoding(false)))
             w.Write(JsonSerializer.Serialize(manifest, DataArchive.Json));
@@ -78,7 +94,7 @@ public sealed class DumpArchiveWriter : IDisposable
 
     public void Dispose()
     {
-        _file?.Dispose();
+        CloseFile();
         _zip.Dispose();
     }
 }
