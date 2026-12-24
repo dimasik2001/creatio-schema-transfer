@@ -50,6 +50,9 @@ public sealed class GateDumpSource(CreatioClient client) : IDumpSource
 /// </summary>
 public sealed class DirectDumpSource(string connectionString) : IDumpSource
 {
+    /// <summary>Largest chunk of streamed rows held at once, counted as the values take in memory.</summary>
+    private const long ChunkBytes = 8L * 1024 * 1024;
+
     private SqlConnection? _conn;
     private SqlTransaction? _tx;
 
@@ -124,20 +127,36 @@ public sealed class DirectDumpSource(string connectionString) : IDumpSource
     {
         using var cmd = Command(sql, null);
         using var rd = await cmd.ExecuteReaderAsync(CommandBehavior.SequentialAccess);
-        var chunk = new List<JsonArray>(chunkRows);
+        var chunk = new List<JsonArray>(Math.Min(chunkRows, 1024));
+        long bytes = 0;
         while (await rd.ReadAsync())
         {
-            chunk.Add(Row(rd));
-            if (chunk.Count >= chunkRows) { yield return chunk; chunk = new List<JsonArray>(chunkRows); }
+            chunk.Add(Row(rd, ref bytes));
+            // Rows of very different sizes (files in varbinary(max)): a chunk ends by its size too, not only by rows.
+            if (chunk.Count < chunkRows && bytes < ChunkBytes) continue;
+            yield return chunk;
+            chunk = new List<JsonArray>(Math.Min(chunkRows, 1024));
+            bytes = 0;
         }
         if (chunk.Count > 0) yield return chunk;
     }
 
-    private static JsonArray Row(DbDataReader rd)
+    private static JsonArray Row(DbDataReader rd, ref long bytes)
     {
         var row = new JsonArray();
-        for (int i = 0; i < rd.FieldCount; i++) row.Add(Value(rd.IsDBNull(i) ? null : rd.GetValue(i)));
+        for (int i = 0; i < rd.FieldCount; i++)
+        {
+            var v = rd.IsDBNull(i) ? null : rd.GetValue(i);
+            bytes += v switch { string s => 2L * s.Length, byte[] b => b.Length, null => 8, _ => 48 };
+            row.Add(Value(v));
+        }
         return row;
+    }
+
+    private static JsonArray Row(DbDataReader rd)
+    {
+        long ignored = 0;
+        return Row(rd, ref ignored);
     }
 
     /// <summary>The same kinds as CstGate (gate/CstGate/CstGateService.cs KindOf).</summary>
@@ -163,7 +182,7 @@ public sealed class DirectDumpSource(string connectionString) : IDumpSource
         string s => JsonValue.Create(s),
         DateTime d => JsonValue.Create(d.ToString("yyyy-MM-dd'T'HH:mm:ss.FFFFFFF", CultureInfo.InvariantCulture)),
         DateTimeOffset o => JsonValue.Create(o.ToString("o", CultureInfo.InvariantCulture)),
-        byte[] b => JsonValue.Create(System.Convert.ToBase64String(b)),
+        byte[] b => JsonValue.Create(b), // written as base64 (RowWriter), without a string of it
         decimal m => JsonValue.Create(m.ToString(CultureInfo.InvariantCulture)),
         bool b => JsonValue.Create(b),
         double x => JsonValue.Create(x),

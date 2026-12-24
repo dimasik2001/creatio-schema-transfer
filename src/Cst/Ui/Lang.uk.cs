@@ -36,6 +36,9 @@ public static partial class L
         ["roll a stand back from an import's backup"] = "повернути стенд до резервної копії імпорту",
         ["Language of the menus:"] = "Мова меню:",
         ["Unexpected error:"] = "Неочікувана помилка:",
+        ["Details: {0}"] = "Подробиці: {0}",
+        ["Not enough memory. Make the pages smaller in appsettings.json, section \"DbData\": DumpPageMb (default 16), DumpPageRows (20000), DumpIdPage (200000); close other programs; a direct connection needs less memory than CstGate."] =
+            "Не вистачає пам'яті. Зменште сторінки в appsettings.json, розділ \"DbData\": DumpPageMb (типово 16), DumpPageRows (20000), DumpIdPage (200000); закрийте інші програми; пряме підключення потребує менше пам'яті, ніж CstGate.",
         ["Settings: {0}"] = "Налаштування: {0}",
         ["Connected: {0}"] = "Підключено: {0}",
         ["Cannot read {0}:"] = "Не вдалося прочитати {0}:",

@@ -1,4 +1,5 @@
 using System.Data.Common;
+using System.Net.Http;
 using Cst.Config;
 using Cst.Creatio;
 using Cst.Data;
@@ -179,12 +180,14 @@ public sealed class DumpFlows(EnvPicker envs, UiState state, UiLog log, string b
     }
 
     private static bool IsSourceError(Exception ex) =>
-        ex is TransferException or CreatioException or GateException or GateMissingException or DbException or InvalidOperationException or ArgumentException or IOException;
+        ex is TransferException or CreatioException or GateException or GateMissingException or DbException or InvalidOperationException or ArgumentException or IOException
+            or HttpRequestException or TaskCanceledException or UnauthorizedAccessException or System.Text.Json.JsonException;
 
     private static void ShowError(Exception ex)
     {
         if (ex is TransferException t) foreach (var e in t.Errors) Error(e);
-        else Error(ex.Message);
+        else if (IsSourceError(ex)) Error(ex.Message);
+        else UiApp.ShowUnexpected(ex, "UI: Dump");
     }
 
     private async Task<bool> ChooseTablesAsync(DumpSession session)
@@ -410,7 +413,7 @@ public sealed class DumpFlows(EnvPicker envs, UiState state, UiLog log, string b
             AnsiConsole.MarkupLine($"[green]{Markup.Escape(F("Dump: {0} ({1}, {2:0} s)", Path.GetFullPath(path), TableReport.FormatBytes(new FileInfo(path).Length), sw.Elapsed.TotalSeconds))}[/]");
             return Path.GetFullPath(path);
         }
-        catch (Exception ex) when (IsSourceError(ex))
+        catch (Exception ex) // any error: back to the dump menu, the plan is kept
         {
             ShowError(ex);
         }

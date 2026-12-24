@@ -5,4 +5,7 @@ using Cst;
 // Invariant culture as before: InvariantGlobalization is off because Microsoft.Data.SqlClient (db-dump-restore) refuses it.
 System.Globalization.CultureInfo.DefaultThreadCurrentCulture = System.Globalization.CultureInfo.InvariantCulture;
 System.Globalization.CultureInfo.CurrentCulture = System.Globalization.CultureInfo.InvariantCulture;
-return await Cli.RunAsync(args);
+// Errors never close the window unread: an exception nothing caught goes to cst-crash-*.log, and a window that would
+// close with cst waits for a key after any error.
+Crash.Install();
+return await ConsoleHost.RunAsync(args, Cli.RunAsync);

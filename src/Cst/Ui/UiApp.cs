@@ -40,6 +40,7 @@ public sealed class UiApp
         UiApp? app = null;
         try
         {
+            Crash.Folder = Path.GetDirectoryName(Path.GetFullPath(settingsPath));
             var statePath = UiState.PathNextTo(settingsPath);
             var state = UiState.Load(statePath, out var warning);
             L.Language = L.Parse(state.Language);
@@ -122,13 +123,27 @@ public sealed class UiApp
             }
             catch (Exception ex)
             {
-                // A failure in one flow returns to the menu instead of ending the session.
-                AnsiConsole.MarkupLine($"[red]{Markup.Escape(T("Unexpected error:"))}[/] {Markup.Escape(ex.Message)}");
-                Log.Error(ex.ToString());
+                // A failure in one flow returns to the menu instead of ending the session; the details go to a file.
+                ShowUnexpected(ex, "UI: " + choice);
                 UiInput.Pause();
             }
             SaveState();
         }
+    }
+
+    internal static string OutOfMemoryHint =>
+        T("Not enough memory. Make the pages smaller in appsettings.json, section \"DbData\": DumpPageMb (default 16), DumpPageRows (20000), DumpIdPage (200000); close other programs; a direct connection needs less memory than CstGate.");
+
+    /// <summary>An error no flow expects: type, message and the path of its cst-crash-*.log.</summary>
+    internal static void ShowUnexpected(Exception ex, string where)
+    {
+        bool oom = Crash.IsOutOfMemory(ex);
+        if (oom) { GC.Collect(); GC.WaitForPendingFinalizers(); }
+        var report = Crash.Report(ex, where);
+        AnsiConsole.MarkupLine($"[red]{Markup.Escape(T("Unexpected error:"))}[/] {Markup.Escape($"{ex.GetType().Name}: {ex.Message}")}");
+        if (oom) AnsiConsole.MarkupLine($"[yellow]{Markup.Escape(OutOfMemoryHint)}[/]");
+        if (report != null) AnsiConsole.MarkupLine($"[grey]{Markup.Escape(F("Details: {0}", report))}[/]");
+        else Log.Error(ex.ToString());
     }
 
     private void ChooseLanguage()

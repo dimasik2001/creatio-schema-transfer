@@ -200,9 +200,11 @@ public sealed class GateClient(CreatioClient client)
         long wire = bytes.Length;
         if (bytes.Length >= 2 && bytes[0] == 0x1f && bytes[1] == 0x8b) bytes = Gunzip(bytes);
         LastSizes = (request.Length, wire, bytes.Length);
-        var text = Encoding.UTF8.GetString(bytes);
-        if (status is < 200 or >= 300) throw new CreatioException($"CstGate {method}: HTTP {status} {(text.Length > 400 ? text[..400] : text)}");
-        var o = JsonNode.Parse(text) as JsonObject ?? throw new CreatioException($"CstGate {method}: unexpected answer");
+        if (status is < 200 or >= 300) throw new CreatioException($"CstGate {method}: HTTP {status} {Encoding.UTF8.GetString(bytes, 0, Math.Min(bytes.Length, 400))}");
+        // Parsed over the received bytes, not copied (JsonNode.Parse would copy them): a page of rows is tens of MB.
+        int bom = bytes.Length >= 3 && bytes[0] == 0xEF && bytes[1] == 0xBB && bytes[2] == 0xBF ? 3 : 0;
+        var root = JsonDocument.Parse(new ReadOnlyMemory<byte>(bytes, bom, bytes.Length - bom)).RootElement;
+        var o = (root.ValueKind == JsonValueKind.Object ? JsonObject.Create(root) : null) ?? throw new CreatioException($"CstGate {method}: unexpected answer");
         if (S(o, "fatal") is { } fatal) throw new GateException(fatal, "Fatal");
         return o;
     }
@@ -232,6 +234,17 @@ public sealed class GateClient(CreatioClient client)
 
     private static byte[] Gunzip(byte[] data)
     {
+        // The gzip trailer holds the unpacked size (mod 4 GB): read straight into an array of that size, without the
+        // doubling buffer of a MemoryStream and its copy in ToArray. Several members or a wrong size: the general way.
+        long size = data.Length >= 18 ? BitConverter.ToUInt32(data, data.Length - 4) : -1;
+        if (size > 0 && size < int.MaxValue && size <= data.Length * 1100L) // deflate packs at most ~1032:1
+        {
+            var result = new byte[size];
+            using var exact = new GZipStream(new MemoryStream(data), CompressionMode.Decompress);
+            int read = 0, n;
+            while (read < result.Length && (n = exact.Read(result, read, result.Length - read)) > 0) read += n;
+            if (read == result.Length && exact.ReadByte() == -1) return result;
+        }
         using var gz = new GZipStream(new MemoryStream(data), CompressionMode.Decompress);
         using var ms = new MemoryStream();
         gz.CopyTo(ms);
